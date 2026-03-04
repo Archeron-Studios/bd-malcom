@@ -1,0 +1,542 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Account {
+  id                String            @id
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String            @unique
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime
+  User              User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bd_core           bd_core[]
+  bd_servicerecord  bd_servicerecord?
+
+  @@unique([provider, providerAccountId])
+}
+
+model Modpack {
+  id          String          @id
+  name        String
+  description String?
+  version     String?
+  uploadedBy  String
+  htmlContent String
+  fileName    String
+  fileSize    Int
+  modCount    Int             @default(0)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime
+  category    ModpackCategory @default(MAIN_OPERATIONS)
+  User        User            @relation(fields: [uploadedBy], references: [id], onDelete: Cascade)
+  ModpackMod  ModpackMod[]
+
+  @@index([category])
+  @@index([createdAt])
+  @@index([uploadedBy])
+}
+
+model ModpackMod {
+  id        String  @id
+  modpackId String
+  name      String
+  steamId   String?
+  steamUrl  String?
+  source    String  @default("Steam")
+  Modpack   Modpack @relation(fields: [modpackId], references: [id], onDelete: Cascade)
+
+  @@index([modpackId])
+  @@index([steamId])
+}
+
+model Note {
+  id                           String         @id
+  targetUserId                 String
+  authorUserId                 String
+  visibility                   NoteVisibility
+  title                        String?
+  body                         String
+  createdAt                    DateTime       @default(now())
+  updatedAt                    DateTime
+  User_Note_authorUserIdToUser User           @relation("Note_authorUserIdToUser", fields: [authorUserId], references: [id], onDelete: Cascade)
+  User_Note_targetUserIdToUser User           @relation("Note_targetUserIdToUser", fields: [targetUserId], references: [id], onDelete: Cascade)
+
+  @@index([authorUserId, visibility])
+  @@index([targetUserId, visibility])
+}
+
+model Session {
+  id           String   @id
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  User         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model User {
+  id                                                 String             @id
+  name                                               String?
+  discordId                                          String?            @unique
+  image                                              String?
+  role                                               String[]           @default(["USER"])
+  dateSignUp                                         DateTime           @default(now()) @db.Timestamp(6)
+  email                                              String?            @unique
+  emailVerified                                      DateTime?
+  updatedAt                                          DateTime?
+  Account                                            Account[]
+  Modpack                                            Modpack[]
+  Note_Note_authorUserIdToUser                       Note[]             @relation("Note_authorUserIdToUser")
+  Note_Note_targetUserIdToUser                       Note[]             @relation("Note_targetUserIdToUser")
+  Session                                            Session[]
+  bd_campaign                                        bd_campaign[]
+  bd_core                                            bd_core?
+  bd_f_eloa                                          bd_f_eloa[]
+  bd_f_transfer_bd_f_transfer_approverIdToUser       bd_f_transfer[]    @relation("bd_f_transfer_approverIdToUser")
+  bd_f_transfer_bd_f_transfer_requesterIdToUser      bd_f_transfer[]    @relation("bd_f_transfer_requesterIdToUser")
+  bd_f_transfer_bd_f_transfer_userIdToUser           bd_f_transfer[]    @relation("bd_f_transfer_userIdToUser")
+  bd_memberawards                                    bd_memberawards[]
+  bd_op_attendance_bd_op_attendance_markedByIdToUser bd_op_attendance[] @relation("bd_op_attendance_markedByIdToUser")
+  bd_op_attendance_bd_op_attendance_userIdToUser     bd_op_attendance[] @relation("bd_op_attendance_userIdToUser")
+  bd_op_event_bd_op_event_secondaryZeusIdToUser      bd_op_event[]      @relation("bd_op_event_secondaryZeusIdToUser")
+  bd_op_event_bd_op_event_zeusIdToUser               bd_op_event[]      @relation("bd_op_event_zeusIdToUser")
+  bd_profileLogs                                     bd_profileLogs[]
+  bd_retired                                         bd_retired?
+  bd_servicerecord                                   bd_servicerecord?
+  bd_trainings                                       bd_trainings[]
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model admin_jobs {
+  id         BigInt    @id @default(autoincrement())
+  kind       JobKind
+  status     JobStatus @default(pending)
+  createdBy  String
+  createdAt  DateTime  @default(now())
+  startedAt  DateTime?
+  finishedAt DateTime?
+  message    String?
+  meta       Json?
+
+  @@index([createdAt])
+  @@index([status, kind, createdAt])
+}
+
+model bd_ace_kits {
+  id          Int     @id @default(autoincrement())
+  displayName String
+  description String
+  image       String?
+  availableTo String
+  cerReq      String
+  aceCopy     String
+
+  @@index([aceCopy])
+}
+
+model bd_alerts {
+  id        Int       @id @default(autoincrement())
+  status    String    @default("Active")
+  type      String    @default("Website")
+  dateStart DateTime  @default(now()) @db.Timestamp(6)
+  dateEnd   DateTime?
+}
+
+model bd_campaign {
+  id              String        @id
+  tourId          String
+  campaignNumber  Int
+  name            String
+  description     String?
+  imageUrl        String?
+  awardId         Int?
+  primaryZeusId   String?
+  primaryZeusName String?
+  createdAt       DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime      @db.Timestamptz(6)
+  createdById     String?
+  updatedById     String?
+  endedAt         DateTime?     @db.Timestamptz(6)
+  bd_medal        bd_medal?     @relation(fields: [awardId], references: [id])
+  User            User?         @relation(fields: [primaryZeusId], references: [id])
+  bd_tour         bd_tour       @relation(fields: [tourId], references: [id], onDelete: Cascade)
+  bd_op_event     bd_op_event[]
+
+  @@unique([tourId, campaignNumber])
+  @@unique([tourId, name])
+  @@index([awardId])
+  @@index([campaignNumber])
+  @@index([primaryZeusId])
+  @@index([tourId, campaignNumber])
+  @@index([tourId])
+}
+
+model bd_core {
+  id         String    @id
+  DiscordID  String
+  Playername String?
+  CreatedAt  DateTime  @default(now()) @db.Timestamp(6)
+  DateJoined DateTime? @db.Date
+  recruiter  Boolean   @default(false)
+  trainer    Boolean   @default(false)
+  Account    Account   @relation(fields: [DiscordID], references: [providerAccountId], onDelete: Cascade)
+  User       User      @relation(fields: [id], references: [id], onDelete: Cascade)
+}
+
+model bd_f_eloa {
+  id         Int       @id @default(autoincrement())
+  userId     String
+  playerName String?
+  dateStart  DateTime  @default(now()) @db.Timestamp(6)
+  dateEnd    DateTime?
+  reason     String?
+  User       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model bd_f_leaver {
+  id                  Int       @id @default(autoincrement())
+  leaverID            String
+  playerName          String?
+  dateRequested       DateTime  @default(now()) @db.Timestamp(6)
+  reason              String?
+  requesterID         String
+  graceful            Boolean   @default(false)
+  approved            String    @default("pending")
+  requesterPlayerName String?
+  approverId          String?
+  approverPlayerName  String?
+  decidedAt           DateTime?
+
+  @@index([approved, dateRequested])
+}
+
+model bd_f_transfer {
+  id                                   Int            @id @default(autoincrement())
+  transferId                           String         @unique
+  userId                               String
+  requesterId                          String
+  approverId                           String?
+  playerName                           String?
+  currentAssignment                    String
+  requestedAssignment                  String
+  reason                               String?
+  status                               TransferStatus @default(PENDING)
+  dateRequested                        DateTime       @default(now()) @db.Timestamp(6)
+  decidedAt                            DateTime?
+  notes                                String?
+  createdAt                            DateTime       @default(now())
+  updatedAt                            DateTime
+  User_bd_f_transfer_approverIdToUser  User?          @relation("bd_f_transfer_approverIdToUser", fields: [approverId], references: [id])
+  User_bd_f_transfer_requesterIdToUser User           @relation("bd_f_transfer_requesterIdToUser", fields: [requesterId], references: [id], onDelete: Cascade)
+  User_bd_f_transfer_userIdToUser      User           @relation("bd_f_transfer_userIdToUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([approverId, status])
+  @@index([requesterId, status])
+  @@index([status, dateRequested])
+  @@index([userId, status])
+}
+
+model bd_medal {
+  id              Int               @id @default(autoincrement())
+  code            String?           @unique
+  name            String
+  category        AwardCategory
+  kind            AwardKind
+  description     String?
+  campaign        Boolean           @default(false)
+  icon            String?
+  color           String?
+  bd_campaign     bd_campaign[]
+  bd_memberawards bd_memberawards[]
+}
+
+model bd_memberawards {
+  rowId            String            @id
+  userId           String
+  awardId          Int
+  dateAwarded      DateTime          @default(now()) @db.Timestamp(6)
+  notes            String?
+  approver         String?           @default("N/A")
+  approverId       String?
+  source           MemberAwardSource @default(MANUAL)
+  sourceCampaignId String?
+  bd_medal         bd_medal          @relation(fields: [awardId], references: [id], onDelete: Cascade)
+  User             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([awardId])
+  @@index([sourceCampaignId])
+  @@index([source, sourceCampaignId])
+  @@index([userId, awardId, dateAwarded])
+  @@index([userId])
+  @@index([userId, source, sourceCampaignId])
+}
+
+model bd_op_attendance {
+  id                                     String      @id
+  opEventId                              String
+  userId                                 String
+  markedById                             String?
+  markedAt                               DateTime    @default(now()) @db.Timestamptz(6)
+  User_bd_op_attendance_markedByIdToUser User?       @relation("bd_op_attendance_markedByIdToUser", fields: [markedById], references: [id])
+  bd_op_event                            bd_op_event @relation(fields: [opEventId], references: [id], onDelete: Cascade)
+  User_bd_op_attendance_userIdToUser     User        @relation("bd_op_attendance_userIdToUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([opEventId, userId])
+  @@index([markedById])
+  @@index([opEventId])
+  @@index([userId])
+}
+
+model bd_op_event {
+  id                                     String             @id
+  title                                  String
+  description                            String?
+  opType                                 OpType
+  startUtc                               DateTime           @db.Timestamptz(6)
+  endUtc                                 DateTime           @db.Timestamptz(6)
+  serverTimeLabel                        String?
+  serverName                             String?
+  serverLink                             String?
+  zeusId                                 String?
+  zeusName                               String?
+  createdAt                              DateTime           @default(now()) @db.Timestamptz(6)
+  updatedAt                              DateTime           @db.Timestamptz(6)
+  createdById                            String?
+  updatedById                            String?
+  cancelled                              Boolean            @default(false)
+  secondaryZeusId                        String?
+  secondaryZeusName                      String?
+  campaignId                             String?
+  lore                                   String?
+  opImageUrl                             String?
+  tourId                                 String?
+  category                               OpEventCategory    @default(ARMA_OP)
+  bd_op_attendance                       bd_op_attendance[]
+  bd_campaign                            bd_campaign?       @relation(fields: [campaignId], references: [id])
+  User_bd_op_event_secondaryZeusIdToUser User?              @relation("bd_op_event_secondaryZeusIdToUser", fields: [secondaryZeusId], references: [id])
+  bd_tour                                bd_tour?           @relation(fields: [tourId], references: [id])
+  User_bd_op_event_zeusIdToUser          User?              @relation("bd_op_event_zeusIdToUser", fields: [zeusId], references: [id])
+
+  @@index([campaignId])
+  @@index([campaignId, startUtc])
+  @@index([endUtc])
+  @@index([secondaryZeusId])
+  @@index([startUtc])
+  @@index([tourId])
+  @@index([tourId, startUtc])
+  @@index([zeusId])
+}
+
+model bd_profileLogs {
+  id            String   @id
+  userId        String
+  actionType    String   @default("Failed")
+  subActionType String?
+  action        String?  @default("Unknown")
+  logAction     String
+  dateOccured   DateTime @default(now()) @db.Timestamp(6)
+  User          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model bd_recruitment {
+  appid         Int       @id @default(autoincrement())
+  id            String
+  DiscordID     String
+  status        String    @default("Waiting")
+  prefName      String
+  created_at    DateTime  @default(now()) @db.Timestamp(6)
+  age           Int
+  foundUnit     String
+  previousUnit  String?
+  ts3Xp         Boolean
+  idealRole     String
+  primaryMOS    String
+  secondaryMOS  String
+  tertiaryMOS   String
+  rules         Boolean
+  avail_wed     Boolean
+  avail_sat     Boolean
+  acceptbct     Boolean
+  approver      String?   @default("N/A")
+  approveDate   DateTime? @db.Timestamp(6)
+  approveReason String?
+}
+
+model bd_retired {
+  id                  Int       @id @default(autoincrement())
+  playerName          String?
+  leaverDiscordId     String?   @default("None")
+  dateLeaving         DateTime  @default(now()) @db.Timestamp(6)
+  Assignment          String?   @default("Unslotted")
+  SquadRole           String?   @default("Marine")
+  avi_identifier      String?
+  Rank                String?   @default("Recruit")
+  MOS                 String?   @default("Rifleman")
+  trainedMOS          String[]
+  operations_attended Int       @default(0)
+  AdditionalMOS       String?
+  DateAssigned        DateTime? @db.Date
+  active              String?   @default("Retired")
+  approvedById        String?
+  approvedByName      String?
+  available_sat       Boolean?  @default(false)
+  available_wed       Boolean?  @default(false)
+  core_CreatedAt      DateTime? @db.Timestamp(6)
+  core_DateJoined     DateTime? @db.Date
+  core_recruiter      Boolean?  @default(false)
+  core_trainer        Boolean?  @default(false)
+  graceful            Boolean?  @default(false)
+  lastOpAttended      DateTime?
+  last_updated        DateTime? @db.Timestamptz(6)
+  leaverRefId         Int?
+  previousRoles       String[]  @default([])
+  reason              String?
+  reserve             Boolean?  @default(false)
+  userId              String    @unique
+  User                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([Assignment])
+  @@index([Rank])
+  @@index([dateLeaving])
+  @@index([userId])
+}
+
+model bd_servicerecord {
+  id                  String    @id
+  DiscordID           String    @unique
+  DateAssigned        DateTime? @db.Date
+  Assignment          String?   @default("Unslotted")
+  SquadRole           String?   @default("Marine")
+  avi_identifier      String?
+  Rank                String?   @default("Recruit")
+  MOS                 String?   @default("Rifleman")
+  AdditionalMOS       String?
+  trainedMOS          String[]
+  operations_attended Int       @default(0)
+  reserve             Boolean   @default(false)
+  active              String?   @default("Active")
+  available_wed       Boolean?  @default(false)
+  available_sat       Boolean?  @default(false)
+  last_updated        DateTime  @default(now()) @db.Timestamptz(6)
+  lastOpAttended      DateTime?
+  Account             Account   @relation(fields: [DiscordID], references: [providerAccountId], onDelete: Cascade)
+  User                User      @relation(fields: [id], references: [id], onDelete: Cascade)
+}
+
+model bd_tour {
+  id          String        @id
+  number      Int           @unique
+  name        String
+  startUtc    DateTime      @db.Timestamptz(6)
+  endUtc      DateTime      @db.Timestamptz(6)
+  imageUrl    String?
+  createdAt   DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime      @db.Timestamptz(6)
+  createdById String?
+  updatedById String?
+  bd_campaign bd_campaign[]
+  bd_op_event bd_op_event[]
+
+  @@index([endUtc])
+  @@index([startUtc])
+}
+
+model bd_trainings {
+  id              String   @id
+  trainingType    String
+  instructorId    String
+  participants    String[]
+  completedAt     DateTime @default(now()) @db.Timestamp(6)
+  status          String   @default("Completed")
+  notes           String?
+  checklist       Json?
+  instructorNotes String?
+  User            User     @relation(fields: [instructorId], references: [id], onDelete: Cascade)
+
+  @@index([instructorId])
+  @@index([trainingType, completedAt])
+}
+
+enum AwardCategory {
+  Infantry
+  Air
+  Armor
+  Support
+  Special
+}
+
+enum AwardKind {
+  Ribbon
+  Medal
+  Commendation
+}
+
+enum JobKind {
+  DB_BACKUP
+}
+
+enum JobStatus {
+  pending
+  running
+  success
+  error
+}
+
+enum MemberAwardSource {
+  MANUAL
+  CAMPAIGN_AUTO
+}
+
+enum ModpackCategory {
+  MAIN_OPERATIONS
+  FUN_OPERATIONS
+  OTHER_OPERATIONS
+}
+
+enum NoteVisibility {
+  PUBLIC
+  OFFICER
+  PERSONAL
+}
+
+enum OpEventCategory {
+  ARMA_OP
+  ARMA_FUN
+  GAMES_NIGHT
+  MEETING
+  TRAINING
+  OTHER
+}
+
+enum OpType {
+  CAMPAIGN
+  SIDE_OPERATION
+  FUN_OPERATION
+}
+
+enum TransferStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
