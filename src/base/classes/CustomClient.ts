@@ -6,6 +6,7 @@ import { RoleSyncService } from "./RoleSyncService.js";
 import type { SyncResult } from "./RoleSyncService.js";
 import { registerCommands } from "../commands/registerCommands.js";
 import prisma from "./Database.js";
+import { handleUploadPbo, handleSendPbo } from "../commands/handlers/uploadPboCommand.js";
 
 export default class CustomClient extends Client implements ICustomClient {
     config: IConfig;
@@ -42,6 +43,12 @@ export default class CustomClient extends Client implements ICustomClient {
                     break;
                 case "forcesync":
                     await this.handleForceSync(interaction);
+                    break;
+                case "uploadpbo":
+                    await handleUploadPbo(interaction);
+                    break;
+                case "sendpbo":
+                    await handleSendPbo(interaction);
                     break;
             }
         });

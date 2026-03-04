@@ -13,6 +13,7 @@ export class ConfigLoader {
         const clientId = process.env.BD_DISCORD_CLIENTID;
         const helloChannelId = "489781584350674945";
         const guildId = process.env.BD_GUILD_ID;
+        const pboUploadDir = process.env.PBO_UPLOAD_DIR || './temp/pbo_uploads';
 
         if (!token) {
             throw new Error('BD_DISCORD_TOKEN environment variable is required');
@@ -34,6 +35,7 @@ export class ConfigLoader {
             helloChannelId,
             guildId,
             roleMappings,
+            pboUploadDir,
         };
     }
 

@@ -9,6 +9,18 @@ const commands = [
     new SlashCommandBuilder()
         .setName("forcesync")
         .setDescription("Forces a role sync from the database for all members"),
+    new SlashCommandBuilder()
+        .setName("uploadpbo")
+        .setDescription("Get instructions to upload a PBO file"),
+    new SlashCommandBuilder()
+        .setName("sendpbo")
+        .setDescription("Upload a PBO file to the server")
+        .addAttachmentOption(option =>
+            option
+                .setName("file")
+                .setDescription("The .pbo file to upload")
+                .setRequired(true)
+        ),
 ];
 
 export async function registerCommands(token: string, clientId: string, guildId: string): Promise<void> {

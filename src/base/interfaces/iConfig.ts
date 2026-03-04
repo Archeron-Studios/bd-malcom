@@ -15,4 +15,5 @@ export interface IConfig {
     helloChannelId: string;
     guildId: string;
     roleMappings: IRoleMappings;
+    pboUploadDir: string;
 }
