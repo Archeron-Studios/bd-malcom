@@ -15,6 +15,14 @@ export class ConfigLoader {
         const guildId = process.env.BD_GUILD_ID;
         const pboUploadDir = process.env.PBO_UPLOAD_DIR || './temp/pbo_uploads';
 
+        // Channel IDs for different sections
+        const channelS1 = process.env.CHANNEL_S1 || '';
+        const channelS2 = process.env.CHANNEL_S2 || '';
+        const channelS3 = process.env.CHANNEL_S3 || '';
+        const channelS4 = process.env.CHANNEL_S4 || '';
+        const channelS5 = process.env.CHANNEL_S5 || '';
+        const channelLogs = process.env.CHANNEL_LOGS || '';
+
         if (!token) {
             throw new Error('BD_DISCORD_TOKEN environment variable is required');
         }
@@ -36,6 +44,14 @@ export class ConfigLoader {
             guildId,
             roleMappings,
             pboUploadDir,
+            channels: {
+                s1: channelS1,
+                s2: channelS2,
+                s3: channelS3,
+                s4: channelS4,
+                s5: channelS5,
+                logs: channelLogs,
+            },
         };
     }
 

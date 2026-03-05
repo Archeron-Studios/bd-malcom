@@ -5,8 +5,11 @@ import { ConfigLoader } from "./ConfigLoader.js";
 import { RoleSyncService } from "./RoleSyncService.js";
 import type { SyncResult } from "./RoleSyncService.js";
 import { registerCommands } from "../commands/registerCommands.js";
-import prisma from "./Database.js";
 import { handleUploadPbo, handleSendPbo } from "../commands/handlers/uploadPboCommand.js";
+import { handleGetRoleId } from "../commands/handlers/getRoleIdCommand.js";
+import { handleForceSync } from "../commands/handlers/forceSyncCommand.js";
+import { handleMemberLeave } from "../commands/handlers/memberLeaveHandler.js";
+import { Logger } from "./Logger.js";
 
 export default class CustomClient extends Client implements ICustomClient {
     config: IConfig;
@@ -20,8 +23,13 @@ export default class CustomClient extends Client implements ICustomClient {
     }
 
     Init(): void {
+        // Initialize logger first
+        Logger.initialize();
+        Logger.logEvent('Bot', 'Initializing bot...');
+
         this.on("ready", async () => {
             console.log("Logged in");
+            Logger.logEvent('Bot', `Logged in as ${this.user?.tag}`, { userId: this.user?.id });
             
             // Mark bot as ready immediately
             this.botIsFullyReady = true;
@@ -31,18 +39,45 @@ export default class CustomClient extends Client implements ICustomClient {
             // This allows the ready event to complete and Discord to start sending events
             this.runInitialization().catch(err => {
                 console.error("[Bot] Error during initialization:", err);
+                Logger.logError('Initialization', err);
             });
         });
 
         this.on("interactionCreate", async (interaction) => {
             if (!interaction.isChatInputCommand()) return;
 
+            // Log the command execution
+            Logger.logCommand(
+                interaction.commandName,
+                interaction.user.id,
+                interaction.user.tag,
+                interaction.guildId || undefined
+            );
+
             switch (interaction.commandName) {
                 case "getroleid":
-                    await this.handleGetRoleId(interaction);
+                    await handleGetRoleId(interaction);
                     break;
                 case "forcesync":
-                    await this.handleForceSync(interaction);
+                    await handleForceSync(
+                        interaction,
+                        this.config.roleMappings,
+                        this.config.channels.logs,
+                        () => { this.isSyncing = true; },
+                        () => { this.isSyncing = false; },
+                        async () => {
+                            if (this.memberLeaveQueue.length > 0) {
+                                console.log(`[ForceSync] Processing ${this.memberLeaveQueue.length} queued member leave event(s)`);
+                                // Use S2 channel for member leaves, fallback to hello channel
+                                const s2Channel = await this.getS2Channel();
+                                const targetChannel = s2Channel || await this.getHelloChannel();
+                                for (const member of this.memberLeaveQueue) {
+                                    await handleMemberLeave(member, targetChannel);
+                                }
+                                this.memberLeaveQueue = [];
+                            }
+                        }
+                    );
                     break;
                 case "uploadpbo":
                     await handleUploadPbo(interaction);
@@ -54,20 +89,32 @@ export default class CustomClient extends Client implements ICustomClient {
         });
 
         this.on("guildMemberRemove", async (member) => {
-            console.log(`[MemberLeave] ========== EVENT TRIGGERED ==========`);
+            const timestamp = new Date().toISOString();
+            console.log(`[MemberLeave] ========== EVENT TRIGGERED @ ${timestamp} ==========`);
             console.log(`[MemberLeave] User: ${member.user?.tag} (${member.user?.id})`);
-            console.log(`[MemberLeave] isSyncing: ${this.isSyncing}`);
+            console.log(`[MemberLeave] Current isSyncing value: ${this.isSyncing}`);
+            console.log(`[MemberLeave] Current queue size: ${this.memberLeaveQueue.length}`);
+            
+            // Log the member leave event
+            Logger.logEvent('MemberLeave', `${member.user?.tag} left the server`, {
+                userId: member.user?.id,
+                queued: this.isSyncing
+            });
             
             // Only queue if we're currently syncing
             if (this.isSyncing) {
-                console.log(`[MemberLeave] QUEUED (sync in progress)`);
+                console.log(`[MemberLeave] QUEUED - Sync in progress, adding to queue`);
                 this.memberLeaveQueue.push(member);
-                console.log(`[MemberLeave] Queue size: ${this.memberLeaveQueue.length}`);
+                console.log(`[MemberLeave] New queue size: ${this.memberLeaveQueue.length}`);
+                console.log(`[MemberLeave] Member ${member.user?.tag} will be processed after sync completes`);
                 return;
             }
             
-            console.log(`[MemberLeave] Processing immediately...`);
-            await this.handleMemberLeave(member);
+            console.log(`[MemberLeave] Processing immediately (no sync in progress)...`);
+            // Use S2 channel for member leaves, fallback to hello channel
+            const s2Channel = await this.getS2Channel();
+            const targetChannel = s2Channel || await this.getHelloChannel();
+            await handleMemberLeave(member, targetChannel);
         });
 
         this.login(this.config.token)
@@ -108,26 +155,39 @@ export default class CustomClient extends Client implements ICustomClient {
 
     private async runScheduledSync(): Promise<void> {
         try {
-            const helloChannel = await this.getHelloChannel();
-            
             this.isSyncing = true;
+            console.log("[AutoSync] isSyncing flag set to TRUE");
             console.log("[AutoSync] Starting role sync...");
+            Logger.logEvent('AutoSync', 'Starting scheduled role sync');
             
-            await this.syncRoles(helloChannel);
+            // Use logs channel for sync reports, fallback to hello channel
+            const logsChannel = await this.getLogsChannel();
+            const targetChannel = logsChannel || await this.getHelloChannel();
+            await this.syncRoles(targetChannel);
             
-            this.isSyncing = false;
             console.log("[AutoSync] Role sync complete.");
+            console.log("[AutoSync] isSyncing flag set to FALSE");
+            Logger.logEvent('AutoSync', 'Scheduled role sync completed');
+            this.isSyncing = false;
 
             // Process any queued member leave events
             if (this.memberLeaveQueue.length > 0) {
                 console.log(`[AutoSync] Processing ${this.memberLeaveQueue.length} queued member leave event(s)`);
+                Logger.logEvent('AutoSync', `Processing ${this.memberLeaveQueue.length} queued member leave events`);
+                // Use S2 channel for member leaves, fallback to hello channel
+                const s2Channel = await this.getS2Channel();
+                const memberLeaveChannel = s2Channel || await this.getHelloChannel();
                 for (const member of this.memberLeaveQueue) {
-                    await this.handleMemberLeave(member);
+                    await handleMemberLeave(member, memberLeaveChannel);
                 }
                 this.memberLeaveQueue = [];
+            } else {
+                console.log("[AutoSync] No queued member leave events to process.");
             }
         } catch (err) {
             console.error("[AutoSync] Error during scheduled sync:", err);
+            Logger.logError('AutoSync', err);
+            console.log("[AutoSync] isSyncing flag set to FALSE (due to error)");
             this.isSyncing = false;
         }
     }
@@ -142,6 +202,48 @@ export default class CustomClient extends Client implements ICustomClient {
             console.error("Failed to fetch hello channel:", err);
             return null;
         }
+    }
+
+    private async getChannelById(channelId: string, channelName: string = 'channel'): Promise<TextChannel | null> {
+        if (!channelId) {
+            console.warn(`[${channelName}] No channel ID configured, skipping.`);
+            return null;
+        }
+        
+        try {
+            const channel = await this.channels.fetch(channelId);
+            if (channel instanceof TextChannel) return channel;
+            console.error(`[${channelName}] The configured channel is not a text channel.`);
+            return null;
+        } catch (err) {
+            console.error(`[${channelName}] Failed to fetch channel:`, err);
+            return null;
+        }
+    }
+
+    // Helper methods for specific channels
+    async getS1Channel(): Promise<TextChannel | null> {
+        return this.getChannelById(this.config.channels.s1, 'S1-development');
+    }
+
+    async getS2Channel(): Promise<TextChannel | null> {
+        return this.getChannelById(this.config.channels.s2, 'S2-recruitment');
+    }
+
+    async getS3Channel(): Promise<TextChannel | null> {
+        return this.getChannelById(this.config.channels.s3, 'S3-training');
+    }
+
+    async getS4Channel(): Promise<TextChannel | null> {
+        return this.getChannelById(this.config.channels.s4, 'S4-operations');
+    }
+
+    async getS5Channel(): Promise<TextChannel | null> {
+        return this.getChannelById(this.config.channels.s5, 'S5-media');
+    }
+
+    async getLogsChannel(): Promise<TextChannel | null> {
+        return this.getChannelById(this.config.channels.logs, 'Logs');
     }
 
     private async sendHelloWorld(channel: TextChannel | null): Promise<void> {
@@ -229,176 +331,6 @@ export default class CustomClient extends Client implements ICustomClient {
                 .setTimestamp();
 
             await channel.send({ embeds: [embed] });
-        }
-    }
-
-    private async handleGetRoleId(interaction: import("discord.js").ChatInputCommandInteraction): Promise<void> {
-        await interaction.deferReply();
-
-        try {
-            const guild = interaction.guild;
-            if (!guild) {
-                await interaction.editReply("This command can only be used in a server.");
-                return;
-            }
-
-            // Fetch all roles
-            const roles = await guild.roles.fetch();
-            const sorted = [...roles.values()].sort((a, b) => b.position - a.position);
-
-            // CSV
-            const csvLines = ["Role Name,Role ID,Color,Members,Mentionable"];
-            for (const role of sorted) {
-                const safeName = `"${role.name.replace(/"/g, '""')}"`;
-                csvLines.push(`${safeName},${role.id},${role.hexColor},${role.members.size},${role.mentionable}`);
-            }
-            const csvContent = csvLines.join("\n");
-
-            const buffer = Buffer.from(csvContent, "utf-8");
-            const attachment = new AttachmentBuilder(buffer, { name: "server_roles.csv" });
-
-            const embed = new EmbedBuilder()
-                .setTitle("Server Roles Export")
-                .setDescription(`Exported **${sorted.length}** roles to CSV.`)
-                .setColor(0x3498db)
-                .setTimestamp();
-
-            await interaction.editReply({ embeds: [embed], files: [attachment] });
-        } catch (err) {
-            console.error("[GetRoleId] Error:", err);
-            await interaction.editReply("Failed to generate roles CSV. Check logs for details.");
-        }
-    }
-
-    private async handleForceSync(interaction: import("discord.js").ChatInputCommandInteraction): Promise<void> {
-        await interaction.deferReply();
-
-        try {
-            const guild = interaction.guild;
-            if (!guild) {
-                await interaction.editReply("This command can only be used in a server.");
-                return;
-            }
-
-            this.isSyncing = true;
-            const roleSync = new RoleSyncService(guild, this.config.roleMappings);
-
-            const result = await roleSync.syncAllRoles();
-            console.log(`[ForceSync] Complete — synced: ${result.synced}, skipped: ${result.skipped}, errors: ${result.errors}`);
-            const summaryEmbed = new EmbedBuilder()
-                .setTitle("Force Sync Complete")
-                .setColor(result.errors > 0 ? 0xffa500 : 0x00ae86)
-                .addFields(
-                    { name: "Synced", value: `${result.synced}`, inline: true },
-                    { name: "Skipped", value: `${result.skipped}`, inline: true },
-                    { name: "Errors", value: `${result.errors}`, inline: true },
-                    { name: "Members Updated", value: `${result.memberResults.length}`, inline: true },
-                )
-                .setTimestamp();
-
-            await interaction.editReply({ embeds: [summaryEmbed] });
-            const helloChannel = await this.getHelloChannel();
-            if (helloChannel) {
-                await this.postSyncReport(helloChannel, result);
-            }
-
-            // Process any queued member leave events after sync
-            this.isSyncing = false;
-            if (this.memberLeaveQueue.length > 0) {
-                console.log(`[ForceSync] Processing ${this.memberLeaveQueue.length} queued member leave event(s)`);
-                for (const member of this.memberLeaveQueue) {
-                    await this.handleMemberLeave(member);
-                }
-                this.memberLeaveQueue = [];
-            }
-        } catch (err) {
-            console.error("[ForceSync] Error:", err);
-            this.isSyncing = false;
-            await interaction.editReply("Failed to run force sync. Check logs for details.");
-        }
-    }
-
-    private async handleMemberLeave(member: import("discord.js").GuildMember | import("discord.js").PartialGuildMember): Promise<void> {
-        try {
-            const helloChannel = await this.getHelloChannel();
-            if (!helloChannel) {
-                console.log("[MemberLeave] No hello channel configured, skipping leave message.");
-                return;
-            }
-
-            const user = member.user;
-            
-            // Query database for service record and core info
-            let serviceName = "N/A";
-            let wasInDatabase = false;
-            let databaseUserId: string | null = null;
-            
-            try {
-                // First check if user exists in the User table
-                const dbUser = await prisma.user.findUnique({
-                    where: { discordId: user.id },
-                    include: {
-                        bd_servicerecord: true,
-                        bd_core: true
-                    }
-                });
-
-                if (dbUser) {
-                    wasInDatabase = true;
-                    databaseUserId = dbUser.id;
-                    
-                    // Get rank and name from service record
-                    if (dbUser.bd_servicerecord) {
-                        const rank = dbUser.bd_servicerecord.Rank || "Recruit";
-                        const playerName = dbUser.bd_core?.Playername || dbUser.name || user.username;
-                        serviceName = `${rank} ${playerName}`;
-                    } else if (dbUser.bd_core?.Playername) {
-                        // If no service record but has core, use core playername
-                        serviceName = dbUser.bd_core.Playername;
-                    } else if (dbUser.name) {
-                        // Fall back to user name
-                        serviceName = dbUser.name;
-                    }
-                }
-            } catch (dbErr) {
-                console.error("[MemberLeave] Database query failed:", dbErr);
-            }
-
-            const embed = new EmbedBuilder()
-                .setTitle("Member Left")
-                .setDescription(`**${user.username}** has left the server`)
-                .setColor(0xff6b6b) // Red color for leaving
-                .addFields(
-                    { name: "User", value: user.username, inline: true },
-                    { name: "UserIDName", value: user.tag, inline: true },
-                    { name: "UID", value: user.id, inline: true },
-                    { name: "Is User Bot?", value: user.bot ? "True" : "False", inline: true },
-                    { name: "Is a BD Member?", value: wasInDatabase ? "Yes" : "No", inline: true },
-                    { name: "Service Name", value: serviceName, inline: true }
-                )
-                .setThumbnail(user.displayAvatarURL({ size: 128 }))
-                .setTimestamp();
-
-            // Create message options
-            const messageOptions: any = { embeds: [embed] };
-
-            // Add profile button if user is in database
-            if (databaseUserId) {
-                const profileButton = new ButtonBuilder()
-                    .setLabel("View Profile")
-                    .setStyle(ButtonStyle.Link)
-                    .setURL(`https://blackdagger.org/profile/${databaseUserId}`);
-
-                const row = new ActionRowBuilder<ButtonBuilder>()
-                    .addComponents(profileButton);
-
-                messageOptions.components = [row];
-            }
-
-            await helloChannel.send(messageOptions);
-            console.log(`[MemberLeave] Message sent for ${user.tag} (${user.id}). Service Name: ${serviceName}`);
-        } catch (err) {
-            console.error("[MemberLeave] Failed to send leave message:", err);
         }
     }
 }

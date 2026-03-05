@@ -4,6 +4,7 @@ import * as path from "path";
 import * as https from "https";
 import * as http from "http";
 import { ConfigLoader } from "../../classes/ConfigLoader.js";
+import { Logger } from "../../classes/Logger.js";
 
 const config = ConfigLoader.loadConfig();
 
@@ -48,8 +49,18 @@ export async function handleSendPbo(interaction: ChatInputCommandInteraction): P
     try {
         const attachment = interaction.options.getAttachment("file", true);
 
+        Logger.logEvent('SendPBO', `Upload attempt by ${interaction.user.tag}`, {
+            fileName: attachment.name,
+            fileSize: attachment.size,
+            userId: interaction.user.id
+        });
+
         // file extension
         if (!attachment.name.toLowerCase().endsWith(".pbo")) {
+            Logger.logEvent('SendPBO', `REJECTED - Invalid file type: ${attachment.name}`, {
+                userId: interaction.user.id,
+                reason: 'Not a .pbo file'
+            });
             await interaction.editReply("Invalid file type! Only `.pbo` files are accepted.");
             return;
         }
@@ -57,6 +68,12 @@ export async function handleSendPbo(interaction: ChatInputCommandInteraction): P
         // file limit
         const maxSize = 100 * 1024 * 1024; // 100MB
         if (attachment.size > maxSize) {
+            Logger.logEvent('SendPBO', `REJECTED - File too large: ${attachment.name}`, {
+                userId: interaction.user.id,
+                size: attachment.size,
+                maxSize: maxSize,
+                reason: 'Exceeds 100MB limit'
+            });
             await interaction.editReply("File too large! Maximum file size is 100MB.");
             return;
         }
@@ -91,9 +108,19 @@ export async function handleSendPbo(interaction: ChatInputCommandInteraction): P
 
         console.log(`[SendPBO] File saved to: ${filePath}`);
 
+        Logger.logEvent('SendPBO', `SUCCESS - File uploaded: ${finalFilename}`, {
+            userId: interaction.user.id,
+            username: interaction.user.tag,
+            originalFileName: attachment.name,
+            savedFileName: finalFilename,
+            fileSize: attachment.size,
+            fullPath: filePath,
+            uploadDirectory: tempDir
+        });
+
         const successEmbed = new EmbedBuilder()
             .setTitle("PBO File Uploaded Successfully")
-            .setDescription(`**File:** ${attachment.name}\n**Size:** ${formatBytes(attachment.size)}`)
+            .setDescription(`**File:** ${attachment.name}\n**Size:** ${formatBytes(attachment.size)}\n**Saved as:** ${finalFilename}`)
             .setColor(0x00ae86)
             .setFooter({ text: `Uploaded by ${interaction.user.tag}` })
             .setTimestamp();
@@ -101,6 +128,11 @@ export async function handleSendPbo(interaction: ChatInputCommandInteraction): P
         await interaction.editReply({ embeds: [successEmbed] });
     } catch (err) {
         console.error("[SendPBO] Error:", err);
+        Logger.logError('SendPBO', err);
+        Logger.logEvent('SendPBO', `FAILED - Upload error for ${interaction.user.tag}`, {
+            userId: interaction.user.id,
+            error: err instanceof Error ? err.message : String(err)
+        });
         await interaction.editReply("Failed to upload file. Check logs for details.");
     }
 }

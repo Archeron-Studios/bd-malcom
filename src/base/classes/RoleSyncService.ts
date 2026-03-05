@@ -37,6 +37,11 @@ export class RoleSyncService {
     }
 
     async syncAllRoles(): Promise<SyncResult> {
+        console.log(`[RoleSync] Fetching all guild members...`);
+        // Fetch ALL guild members at once (much faster than individual fetches)
+        await this.guild.members.fetch();
+        console.log(`[RoleSync] Guild members cached.`);
+
         const serviceRecords = await prisma.bd_servicerecord.findMany({
             include: { Account: true },
         });
@@ -46,27 +51,54 @@ export class RoleSyncService {
         let skipped = 0;
         let errors = 0;
         const memberResults: MemberSyncResult[] = [];
-        for (const record of serviceRecords) {
-            try {
-                const discordUserId = record.DiscordID;
 
-                const member = await this.fetchMember(discordUserId);
-                if (!member) {
+        // Process in batches to avoid rate limits but still be fast
+        const BATCH_SIZE = 10;
+        for (let i = 0; i < serviceRecords.length; i += BATCH_SIZE) {
+            const batch = serviceRecords.slice(i, i + BATCH_SIZE);
+            
+            // Process batch in parallel
+            const batchPromises = batch.map(async (record) => {
+                try {
+                    const discordUserId = record.DiscordID;
+
+                    // Use cache instead of fetching (much faster!)
+                    const member = this.guild.members.cache.get(discordUserId);
+                    if (!member) {
+                        return { type: 'skipped' as const };
+                    }
+
+                    const result = await this.syncMemberRoles(member, record);
+                    return { 
+                        type: 'synced' as const, 
+                        result,
+                        hasChanges: result.rolesAdded.length > 0 || result.rolesRemoved.length > 0
+                    };
+                } catch (err) {
+                    console.error(`[RoleSync] Error processing record ${record.id}:`, err);
+                    return { type: 'error' as const };
+                }
+            });
+
+            // Wait for batch to complete
+            const batchResults = await Promise.all(batchPromises);
+            
+            // Aggregate results
+            for (const result of batchResults) {
+                if (result.type === 'synced') {
+                    synced++;
+                    if (result.hasChanges) {
+                        memberResults.push(result.result);
+                    }
+                } else if (result.type === 'skipped') {
                     skipped++;
-                    continue;
+                } else if (result.type === 'error') {
+                    errors++;
                 }
-
-                const result = await this.syncMemberRoles(member, record);
-                if (result.rolesAdded.length > 0 || result.rolesRemoved.length > 0) {
-                    memberResults.push(result);
-                }
-                synced++;
-            } catch (err) {
-                console.error(`[RoleSync] Error processing record ${record.id}:`, err);
-                errors++;
             }
         }
 
+        console.log(`[RoleSync] Processed ${serviceRecords.length} records in batches of ${BATCH_SIZE}`);
         return { synced, skipped, errors, memberResults };
     }
 
@@ -136,14 +168,5 @@ export class RoleSyncService {
             rolesAdded: resolveNames(toAdd),
             rolesRemoved: resolveNames(toRemove),
         };
-    }
-
-    // member not in current server defined in env
-    private async fetchMember(discordUserId: string): Promise<GuildMember | null> {
-        try {
-            return await this.guild.members.fetch(discordUserId);
-        } catch {
-            return null;
-        }
     }
 }
