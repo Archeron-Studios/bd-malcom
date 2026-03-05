@@ -21,10 +21,21 @@ export class RoleSyncService {
     private mappings: IRoleMappings;
     private get managedRoleIds(): Set<string> {
         const ids = new Set<string>();
-        for (const map of [this.mappings.assignments, this.mappings.ranks, this.mappings.mos, this.mappings.trainedMOS]) {
-            for (const roleId of Object.values(map)) {
-                if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
-                    ids.add(roleId);
+        const allMaps = [
+            this.mappings.assignments,
+            this.mappings.ranks,
+            this.mappings.mos,
+            this.mappings.trainedMOS,
+            this.mappings.sshops,
+        ];
+
+        for (const map of allMaps) {
+            for (const value of Object.values(map)) {
+                const roleIds = Array.isArray(value) ? value : [value];
+                for (const roleId of roleIds) {
+                    if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
+                        ids.add(roleId);
+                    }
                 }
             }
         }
@@ -43,7 +54,24 @@ export class RoleSyncService {
         console.log(`[RoleSync] Guild members cached.`);
 
         const serviceRecords = await prisma.bd_servicerecord.findMany({
-            include: { Account: true },
+            where: {
+                DiscordID: {
+                    not: "",
+                },
+            },
+            select: {
+                id: true,
+                DiscordID: true,
+                Assignment: true,
+                Rank: true,
+                MOS: true,
+                trainedMOS: true,
+                User: {
+                    select: {
+                        role: true,
+                    },
+                },
+            },
         });
 
         console.log(`[RoleSync] Found ${serviceRecords.length} service records to process.`);
@@ -53,7 +81,7 @@ export class RoleSyncService {
         const memberResults: MemberSyncResult[] = [];
 
         // Process in batches to avoid rate limits but still be fast
-        const BATCH_SIZE = 10;
+        const BATCH_SIZE = 25;
         for (let i = 0; i < serviceRecords.length; i += BATCH_SIZE) {
             const batch = serviceRecords.slice(i, i + BATCH_SIZE);
             
@@ -110,32 +138,40 @@ export class RoleSyncService {
             Rank: string | null;
             MOS: string | null;
             trainedMOS: string[];
+            User: { role: string[] };
         },
     ): Promise<MemberSyncResult> {
         const desiredRoleIds = new Set<string>();
+        const addFromMapping = (map: Record<string, string | string[]>, key: string | null | undefined) => {
+            if (!key) return;
+            const value = map[key];
+            if (!value) return;
+            const roleIds = Array.isArray(value) ? value : [value];
+            for (const roleId of roleIds) {
+                if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
+                    desiredRoleIds.add(roleId);
+                }
+            }
+        };
 
-        //  assignment
-        if (record.Assignment) {
-            const roleId = this.mappings.assignments[record.Assignment];
-            if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") desiredRoleIds.add(roleId);
-        }
+        // assignment-based roles
+        addFromMapping(this.mappings.assignments, record.Assignment);
 
-        // rank
-        if (record.Rank) {
-            const roleId = this.mappings.ranks[record.Rank];
-            if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") desiredRoleIds.add(roleId);
-        }
+        // rank-based roles
+        addFromMapping(this.mappings.ranks, record.Rank);
 
-        // primary MOS - think remove as trained mos does same shit #TODO: Talk rib
-        if (record.MOS) {
-            const roleId = this.mappings.mos[record.MOS];
-            if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") desiredRoleIds.add(roleId);
-        }
+        // primary MOS roles
+        addFromMapping(this.mappings.mos, record.MOS);
 
         // trainedMOS roles
         for (const trained of record.trainedMOS) {
-            const roleId = this.mappings.trainedMOS[trained];
-            if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") desiredRoleIds.add(roleId);
+            addFromMapping(this.mappings.trainedMOS, trained);
+        }
+
+        // staff shop roles based on User.role array (e.g. "S1", "S2")
+        const userRoles = record.User?.role ?? [];
+        for (const appRole of userRoles) {
+            addFromMapping(this.mappings.sshops, appRole);
         }
 
         const managed = this.managedRoleIds;

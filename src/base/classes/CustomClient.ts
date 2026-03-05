@@ -1,4 +1,5 @@
-import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, Client, EmbedBuilder, GatewayIntentBits, TextChannel } from "discord.js"
+import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits, Partials, TextChannel } from "discord.js"
+import type { Message, PartialMessage } from "discord.js";
 import type ICustomClient from "../interfaces/iCustomClient.js";
 import type { IConfig } from "../interfaces/iConfig.js";
 import { ConfigLoader } from "./ConfigLoader.js";
@@ -18,7 +19,15 @@ export default class CustomClient extends Client implements ICustomClient {
     private memberLeaveQueue: Array<import("discord.js").GuildMember | import("discord.js").PartialGuildMember> = [];
 
     constructor() {
-        super({intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers]});
+        super({
+            intents: [
+                GatewayIntentBits.Guilds,
+                GatewayIntentBits.GuildMembers,
+                GatewayIntentBits.GuildMessages,
+                GatewayIntentBits.MessageContent,
+            ],
+            partials: [Partials.Message, Partials.Channel, Partials.GuildMember],
+        });
         this.config = ConfigLoader.loadConfig();
     }
 
@@ -117,8 +126,271 @@ export default class CustomClient extends Client implements ICustomClient {
             await handleMemberLeave(member, targetChannel);
         });
 
+        this.on("messageUpdate", async (oldMessage, newMessage) => {
+            await this.logMessageEdit(oldMessage, newMessage);
+        });
+
+        this.on("messageDelete", async (message) => {
+            await this.logMessageDelete(message);
+        });
+
+        this.on("guildMemberUpdate", async (oldMember, newMember) => {
+            await this.logNicknameChange(oldMember, newMember);
+        });
+
+        this.on("channelCreate", async (channel) => {
+            await this.logChannelCreate(channel);
+        });
+
+        this.on("channelDelete", async (channel) => {
+            await this.logChannelDelete(channel);
+        });
+
         this.login(this.config.token)
             .catch((err) => console.error(err));
+    }
+
+    private truncateContent(content: string, maxLength: number = 1024): string {
+        if (!content) return "*No content*";
+        if (content.length <= maxLength) return content;
+        return content.slice(0, maxLength - 3) + "...";
+    }
+
+    private async logMessageEdit(oldMessage: Message | PartialMessage, newMessage: Message | PartialMessage): Promise<void> {
+        try {
+            if (!newMessage.guild || newMessage.guild.id !== this.config.guildId) return;
+
+            const logsChannel = await this.getLogsChannel();
+            if (!logsChannel) return;
+
+            const author = newMessage.author ?? (oldMessage as Message | PartialMessage).author;
+            if (!author || author.bot) return;
+
+            let oldContent = oldMessage.content ?? "";
+            if (oldMessage.partial) {
+                try {
+                    const fetched = await oldMessage.fetch();
+                    oldContent = fetched.content ?? "";
+                } catch {
+                    // ignore fetch errors, fall back to empty content
+                }
+            }
+
+            let newContent = newMessage.content ?? "";
+            if (newMessage.partial) {
+                try {
+                    const fetched = await newMessage.fetch();
+                    newContent = fetched.content ?? "";
+                } catch {
+                    // ignore fetch errors, fall back to empty content
+                }
+            }
+
+            if (oldContent === newContent) return;
+
+            const channelMention = newMessage.channelId ? `<#${newMessage.channelId}>` : "Unknown channel";
+
+            const embed = new EmbedBuilder()
+                .setTitle("Message Edited")
+                .setColor(0x3498db)
+                .setAuthor({ name: author.tag, iconURL: author.displayAvatarURL() })
+                .addFields(
+                    { name: "User", value: `${author} (${author.id})`, inline: false },
+                    { name: "Channel", value: channelMention, inline: false },
+                    { name: "Old message", value: this.truncateContent(oldContent), inline: false },
+                    { name: "New message", value: this.truncateContent(newContent), inline: false },
+                )
+                .setTimestamp();
+
+            if ("url" in newMessage && (newMessage as any).url) {
+                embed.setURL((newMessage as any).url);
+            }
+
+            await logsChannel.send({ embeds: [embed] });
+
+            Logger.logEvent("MessageEdit", `Message edited by ${author.tag}`, {
+                userId: author.id,
+                channelId: newMessage.channelId,
+                messageId: newMessage.id,
+            });
+        } catch (err) {
+            Logger.logError("MessageEdit", err);
+        }
+    }
+
+    private async logMessageDelete(message: Message | PartialMessage): Promise<void> {
+        try {
+            if (!message.guild || message.guild.id !== this.config.guildId) return;
+
+            const logsChannel = await this.getLogsChannel();
+            if (!logsChannel) return;
+
+            const author = message.author;
+            if (!author || author.bot) return;
+
+            let content = message.content ?? "";
+            if (message.partial) {
+                try {
+                    const fetched = await message.fetch();
+                    content = fetched.content ?? "";
+                } catch {
+                    // ignore fetch errors, fall back to empty content
+                }
+            }
+
+            const channelMention = message.channelId ? `<#${message.channelId}>` : "Unknown channel";
+
+            const embed = new EmbedBuilder()
+                .setTitle("Message Deleted")
+                .setColor(0xe74c3c)
+                .setAuthor({ name: author.tag, iconURL: author.displayAvatarURL() })
+                .addFields(
+                    { name: "User", value: `${author} (${author.id})`, inline: false },
+                    { name: "Channel", value: channelMention, inline: false },
+                    { name: "Content", value: this.truncateContent(content), inline: false },
+                )
+                .setTimestamp();
+
+            await logsChannel.send({ embeds: [embed] });
+
+            Logger.logEvent("MessageDelete", `Message deleted by ${author.tag}`, {
+                userId: author.id,
+                channelId: message.channelId,
+                messageId: message.id,
+            });
+        } catch (err) {
+            Logger.logError("MessageDelete", err);
+        }
+    }
+
+    private async logNicknameChange(
+        oldMember: import("discord.js").GuildMember | import("discord.js").PartialGuildMember,
+        newMember: import("discord.js").GuildMember | import("discord.js").PartialGuildMember
+    ): Promise<void> {
+        try {
+            if (!("guild" in newMember) || newMember.guild.id !== this.config.guildId) return;
+
+            const logsChannel = await this.getLogsChannel();
+            if (!logsChannel) return;
+
+            const user = newMember.user ?? oldMember.user;
+            if (!user || user.bot) return;
+
+            const oldNickname = oldMember.nickname ?? oldMember.user?.username ?? "None";
+            const newNickname = newMember.nickname ?? newMember.user?.username ?? "None";
+
+            if (oldNickname === newNickname) return;
+
+            const embed = new EmbedBuilder()
+                .setTitle("Nickname Updated")
+                .setColor(0xf1c40f)
+                .setAuthor({ name: user.tag, iconURL: user.displayAvatarURL() })
+                .addFields(
+                    { name: "User", value: `${user} (${user.id})`, inline: false },
+                    { name: "Old nickname", value: oldNickname, inline: true },
+                    { name: "New nickname", value: newNickname, inline: true },
+                )
+                .setTimestamp();
+
+            await logsChannel.send({ embeds: [embed] });
+
+            Logger.logEvent("NicknameChange", `Nickname changed for ${user.tag}`, {
+                userId: user.id,
+                oldNickname,
+                newNickname,
+            });
+        } catch (err) {
+            Logger.logError("NicknameChange", err);
+        }
+    }
+
+    private getChannelTypeName(type: ChannelType | number): string {
+        switch (type) {
+            case ChannelType.GuildText:
+                return "Text";
+            case ChannelType.GuildVoice:
+                return "Voice";
+            case ChannelType.GuildCategory:
+                return "Category";
+            case ChannelType.GuildAnnouncement:
+                return "Announcement";
+            case ChannelType.GuildStageVoice:
+                return "Stage";
+            case ChannelType.GuildForum:
+                return "Forum";
+            case ChannelType.PublicThread:
+            case ChannelType.PrivateThread:
+            case ChannelType.AnnouncementThread:
+                return "Thread";
+            default:
+                return "Other";
+        }
+    }
+
+    private async logChannelCreate(channel: any): Promise<void> {
+        try {
+            if (!channel || !("guild" in channel) || channel.guild.id !== this.config.guildId) return;
+
+            const logsChannel = await this.getLogsChannel();
+            if (!logsChannel) return;
+
+            const typeName = this.getChannelTypeName(channel.type);
+            const parentName = channel.parent?.name ?? "None";
+            const channelDisplay = typeof channel.toString === "function" ? channel.toString() : `#${channel.name}`;
+
+            const embed = new EmbedBuilder()
+                .setTitle("Channel Created")
+                .setColor(0x2ecc71)
+                .addFields(
+                    { name: "Channel", value: `${channelDisplay} (${channel.id})`, inline: false },
+                    { name: "Type", value: typeName, inline: true },
+                    { name: "Category", value: parentName, inline: true },
+                )
+                .setTimestamp();
+
+            await logsChannel.send({ embeds: [embed] });
+
+            Logger.logEvent("ChannelCreate", `Channel created: ${channel.name}`, {
+                channelId: channel.id,
+                type: typeName,
+                parent: parentName,
+            });
+        } catch (err) {
+            Logger.logError("ChannelCreate", err);
+        }
+    }
+
+    private async logChannelDelete(channel: any): Promise<void> {
+        try {
+            if (!channel || !("guild" in channel) || channel.guild.id !== this.config.guildId) return;
+
+            const logsChannel = await this.getLogsChannel();
+            if (!logsChannel) return;
+
+            const typeName = this.getChannelTypeName(channel.type);
+            const parentName = channel.parent?.name ?? "None";
+            const channelName = channel.name ?? "Unknown";
+
+            const embed = new EmbedBuilder()
+                .setTitle("Channel Deleted")
+                .setColor(0xe74c3c)
+                .addFields(
+                    { name: "Channel", value: `${channelName} (${channel.id})`, inline: false },
+                    { name: "Type", value: typeName, inline: true },
+                    { name: "Category", value: parentName, inline: true },
+                )
+                .setTimestamp();
+
+            await logsChannel.send({ embeds: [embed] });
+
+            Logger.logEvent("ChannelDelete", `Channel deleted: ${channelName}`, {
+                channelId: channel.id,
+                type: typeName,
+                parent: parentName,
+            });
+        } catch (err) {
+            Logger.logError("ChannelDelete", err);
+        }
     }
 
     private async runInitialization(): Promise<void> {

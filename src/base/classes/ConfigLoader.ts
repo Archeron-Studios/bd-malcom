@@ -63,7 +63,7 @@ export class ConfigLoader {
             return JSON.parse(raw) as IRoleMappings;
         } catch {
             console.warn('No roleMappings.json found, using empty mappings.');
-            return { assignments: {}, ranks: {}, mos: {}, trainedMOS: {} };
+            return { assignments: {}, ranks: {}, mos: {}, trainedMOS: {}, sshops: {} };
         }
     }
 }

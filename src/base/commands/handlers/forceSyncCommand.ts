@@ -11,52 +11,62 @@ export async function handleForceSync(
     onSyncEnd: () => void,
     processQueuedLeaves: () => Promise<void>
 ): Promise<void> {
-    await interaction.deferReply();
+    await interaction.deferReply({ ephemeral: true });
 
-    try {
-        const guild = interaction.guild;
-        if (!guild) {
-            await interaction.editReply("This command can only be used in a server.");
-            return;
-        }
-
-        onSyncStart();
-        const roleSync = new RoleSyncService(guild, roleMappings);
-
-        const result = await roleSync.syncAllRoles();
-        console.log(`[ForceSync] Complete — synced: ${result.synced}, skipped: ${result.skipped}, errors: ${result.errors}`);
-        
-        const summaryEmbed = new EmbedBuilder()
-            .setTitle("Force Sync Complete")
-            .setColor(result.errors > 0 ? 0xffa500 : 0x00ae86)
-            .addFields(
-                { name: "Synced", value: `${result.synced}`, inline: true },
-                { name: "Skipped", value: `${result.skipped}`, inline: true },
-                { name: "Errors", value: `${result.errors}`, inline: true },
-                { name: "Members Updated", value: `${result.memberResults.length}`, inline: true },
-            )
-            .setTimestamp();
-
-        await interaction.editReply({ embeds: [summaryEmbed] });
-
-        // Post detailed report to logs channel
-        try {
-            const logsChannel = await interaction.client.channels.fetch(logsChannelId);
-            if (logsChannel instanceof TextChannel) {
-                await postSyncReport(logsChannel, result);
-            }
-        } catch (err) {
-            console.error("[ForceSync] Failed to post to logs channel:", err);
-        }
-
-        // Process any queued member leave events after sync
-        onSyncEnd();
-        await processQueuedLeaves();
-    } catch (err) {
-        console.error("[ForceSync] Error:", err);
-        onSyncEnd();
-        await interaction.editReply("Failed to run force sync. Check logs for details.");
+    const guild = interaction.guild;
+    if (!guild) {
+        await interaction.editReply("This command can only be used in a server.");
+        return;
     }
+
+    // Give the user quick feedback so the command appears responsive.
+    await interaction.editReply("Starting role sync… results will be posted here and in the logs channel when complete.");
+
+    onSyncStart();
+
+    // Run the heavy work asynchronously so the interaction responds quickly.
+    (async () => {
+        try {
+            const roleSync = new RoleSyncService(guild, roleMappings);
+            const result = await roleSync.syncAllRoles();
+            console.log(`[ForceSync] Complete — synced: ${result.synced}, skipped: ${result.skipped}, errors: ${result.errors}`);
+            
+            const summaryEmbed = new EmbedBuilder()
+                .setTitle("Force Sync Complete")
+                .setColor(result.errors > 0 ? 0xffa500 : 0x00ae86)
+                .addFields(
+                    { name: "Synced", value: `${result.synced}`, inline: true },
+                    { name: "Skipped", value: `${result.skipped}`, inline: true },
+                    { name: "Errors", value: `${result.errors}`, inline: true },
+                    { name: "Members Updated", value: `${result.memberResults.length}`, inline: true },
+                )
+                .setTimestamp();
+
+            await interaction.editReply({ embeds: [summaryEmbed] });
+
+            // Post detailed report to logs channel
+            try {
+                const logsChannel = await interaction.client.channels.fetch(logsChannelId);
+                if (logsChannel instanceof TextChannel) {
+                    await postSyncReport(logsChannel, result);
+                }
+            } catch (err) {
+                console.error("[ForceSync] Failed to post to logs channel:", err);
+            }
+
+            // Process any queued member leave events after sync
+            onSyncEnd();
+            await processQueuedLeaves();
+        } catch (err) {
+            console.error("[ForceSync] Error:", err);
+            onSyncEnd();
+            try {
+                await interaction.editReply("Failed to run force sync. Check logs for details.");
+            } catch {
+                // ignore edit errors (interaction might be gone)
+            }
+        }
+    })();
 }
 
 async function postSyncReport(channel: TextChannel, result: SyncResult): Promise<void> {
