@@ -21,6 +21,33 @@ const commands = [
                 .setDescription("The .pbo file to upload")
                 .setRequired(true)
         ),
+    new SlashCommandBuilder()
+        .setName("mainop")
+        .setDescription("Create a main operation signup embed"),
+    new SlashCommandBuilder()
+        .setName("funop")
+        .setDescription("Create a fun operation signup embed")
+        .addStringOption(option =>
+            option
+                .setName("title")
+                .setDescription("Title for the fun op")
+                .setRequired(true)
+        )
+        .addStringOption(option =>
+            option
+                .setName("description")
+                .setDescription("Description for the fun op")
+                .setRequired(true)
+        )
+        .addStringOption(option =>
+            option
+                .setName("time_est")
+                .setDescription("Fun op time in EST (example: Saturday 7:30 PM EST)")
+                .setRequired(true)
+        ),
+    new SlashCommandBuilder()
+        .setName("checknextmainpost")
+        .setDescription("Show timestamp for the next scheduled main op post"),
 ];
 
 export async function registerCommands(token: string, clientId: string, guildId: string): Promise<void> {

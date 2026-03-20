@@ -1,0 +1,32 @@
+{
+  "squadOrder": [
+    "CMD Company Command",
+    "1PLT 1st Platoon",
+    "1-1",
+    "1-2",
+    "1-3",
+    "2PLT 2nd Platoon",
+    "2-1",
+    "2-2",
+    "2-3",
+    "Aviation",
+    "Pioneers",
+    "Unslotted",
+    "Reserves"
+  ],
+  "assignmentToSquad": {
+    "Thor Flight": "Aviation",
+    "Loki Flight": "Aviation",
+    "Odin Squadron": "Aviation",
+    "82nd Naval Air Squadron Command": "Aviation",
+    "Unslotted": "Unslotted"
+  },
+  "squadEmoji": {
+    "number_6": "Aviation",
+    "number_7": "Infantry",
+    "armor": "Armor",
+    "support": "Support",
+    "hq": "HQ",
+    "unslotted": "Unassigned"
+  }
+}

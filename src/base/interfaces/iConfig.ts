@@ -35,6 +35,11 @@ export interface IConfig {
         s3: string;
         s4: string;
         s5: string;
+        mainop: string;
         logs: string;
+    };
+    permissions: {
+        mainOpAdminRoleIds: string[];
+        zeusRequiredRoleIds: string[];
     };
 }

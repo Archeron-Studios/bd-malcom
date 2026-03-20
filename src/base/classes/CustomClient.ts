@@ -10,6 +10,7 @@ import { handleUploadPbo, handleSendPbo } from "../commands/handlers/uploadPboCo
 import { handleGetRoleId } from "../commands/handlers/getRoleIdCommand.js";
 import { handleForceSync } from "../commands/handlers/forceSyncCommand.js";
 import { handleMemberLeave } from "../commands/handlers/memberLeaveHandler.js";
+import { handleMainOp, handleFunOp, handleMainOpSignup, postMainOpToChannel, getNextMainOpPostTime, handleCheckNextMainPost } from "../commands/handlers/mainOpCommand.js";
 import { Logger } from "./Logger.js";
 
 export default class CustomClient extends Client implements ICustomClient {
@@ -17,6 +18,8 @@ export default class CustomClient extends Client implements ICustomClient {
     private botIsFullyReady: boolean = false;
     private isSyncing: boolean = false;
     private memberLeaveQueue: Array<import("discord.js").GuildMember | import("discord.js").PartialGuildMember> = [];
+    private mainOpSignupStore: Map<string, Set<string>> = new Map<string, Set<string>>();
+    private mainOpScheduleTimeout: NodeJS.Timeout | null = null;
 
     constructor() {
         super({
@@ -53,6 +56,11 @@ export default class CustomClient extends Client implements ICustomClient {
         });
 
         this.on("interactionCreate", async (interaction) => {
+            if (interaction.isButton()) {
+                await handleMainOpSignup(interaction, this.mainOpSignupStore);
+                return;
+            }
+
             if (!interaction.isChatInputCommand()) return;
 
             // Log the command execution
@@ -68,6 +76,13 @@ export default class CustomClient extends Client implements ICustomClient {
                     await handleGetRoleId(interaction);
                     break;
                 case "forcesync":
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
+                        await interaction.reply({
+                            content: "You do not have permission to use /forcesync.",
+                            ephemeral: true,
+                        });
+                        break;
+                    }
                     await handleForceSync(
                         interaction,
                         this.config.roleMappings,
@@ -89,10 +104,47 @@ export default class CustomClient extends Client implements ICustomClient {
                     );
                     break;
                 case "uploadpbo":
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
+                        await interaction.reply({
+                            content: "You do not have permission to use /uploadpbo.",
+                            ephemeral: true,
+                        });
+                        break;
+                    }
                     await handleUploadPbo(interaction);
                     break;
                 case "sendpbo":
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
+                        await interaction.reply({
+                            content: "You do not have permission to use /sendpbo.",
+                            ephemeral: true,
+                        });
+                        break;
+                    }
                     await handleSendPbo(interaction);
+                    break;
+                case "mainop":
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
+                        await interaction.reply({
+                            content: "You do not have permission to use /mainop.",
+                            ephemeral: true,
+                        });
+                        break;
+                    }
+                    await handleMainOp(interaction, this.mainOpSignupStore);
+                    break;
+                case "funop":
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
+                        await interaction.reply({
+                            content: "You do not have permission to use /funop.",
+                            ephemeral: true,
+                        });
+                        break;
+                    }
+                    await handleFunOp(interaction, this.mainOpSignupStore);
+                    break;
+                case "checknextmainpost":
+                    await handleCheckNextMainPost(interaction);
                     break;
             }
         });
@@ -148,6 +200,26 @@ export default class CustomClient extends Client implements ICustomClient {
 
         this.login(this.config.token)
             .catch((err) => console.error(err));
+    }
+
+    private async memberHasAnyRequiredRole(
+        interaction: import("discord.js").ChatInputCommandInteraction,
+        requiredRoleIds: string[]
+    ): Promise<boolean> {
+        if (requiredRoleIds.length === 0) {
+            return false;
+        }
+
+        const guild = interaction.guild;
+        if (!guild) return false;
+
+        try {
+            const member = await guild.members.fetch(interaction.user.id);
+            return requiredRoleIds.some((roleId) => member.roles.cache.has(roleId));
+        } catch (err) {
+            Logger.logError("PermissionCheck", err);
+            return false;
+        }
     }
 
     private truncateContent(content: string, maxLength: number = 1024): string {
@@ -407,6 +479,7 @@ export default class CustomClient extends Client implements ICustomClient {
         
         // Schedule automatic sync every 60 minutes
         this.scheduleRoleSync();
+        this.scheduleMainOpPosts();
     }
 
     private scheduleRoleSync(): void {
@@ -514,8 +587,53 @@ export default class CustomClient extends Client implements ICustomClient {
         return this.getChannelById(this.config.channels.s5, 'S5-media');
     }
 
+    async getMainOpChannel(): Promise<TextChannel | null> {
+        return this.getChannelById(this.config.channels.mainop, 'MainOp');
+    }
+
     async getLogsChannel(): Promise<TextChannel | null> {
         return this.getChannelById(this.config.channels.logs, 'Logs');
+    }
+
+    private scheduleMainOpPosts(): void {
+        const mainOpChannelId = this.config.channels.mainop;
+        if (!mainOpChannelId) {
+            console.log("[MainOpScheduler] CHANNEL_MAINOP not set. Skipping scheduled main op posts.");
+            return;
+        }
+
+        const scheduleNext = () => {
+            const nextRun = getNextMainOpPostTime(new Date());
+            const delayMs = Math.max(1000, nextRun.getTime() - Date.now());
+            console.log(`[MainOpScheduler] Next main op post scheduled for ${nextRun.toISOString()} (${delayMs}ms).`);
+
+            if (this.mainOpScheduleTimeout) {
+                clearTimeout(this.mainOpScheduleTimeout);
+            }
+
+            this.mainOpScheduleTimeout = setTimeout(async () => {
+                await this.postScheduledMainOp();
+                scheduleNext();
+            }, delayMs);
+        };
+
+        scheduleNext();
+    }
+
+    private async postScheduledMainOp(): Promise<void> {
+        try {
+            const mainOpChannel = await this.getMainOpChannel();
+            if (!mainOpChannel) {
+                console.warn("[MainOpScheduler] Could not resolve main op channel. Skipping this scheduled post.");
+                return;
+            }
+
+            await postMainOpToChannel(mainOpChannel, this.mainOpSignupStore, "schedule");
+            console.log(`[MainOpScheduler] Main op signup posted to #${mainOpChannel.name}.`);
+        } catch (err) {
+            console.error("[MainOpScheduler] Failed to post scheduled main op signup:", err);
+            Logger.logError("MainOpScheduler", err);
+        }
     }
 
     private async sendHelloWorld(channel: TextChannel | null): Promise<void> {

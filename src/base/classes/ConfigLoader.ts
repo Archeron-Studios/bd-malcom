@@ -21,7 +21,16 @@ export class ConfigLoader {
         const channelS3 = process.env.CHANNEL_S3 || '';
         const channelS4 = process.env.CHANNEL_S4 || '';
         const channelS5 = process.env.CHANNEL_S5 || '';
+        const channelMainOp = process.env.CHANNEL_MAINOP || '';
         const channelLogs = process.env.CHANNEL_LOGS || '';
+        const mainOpAdminRoleIds = (process.env.MAINOP_ADMIN_ROLE_IDS || "")
+            .split(",")
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0);
+        const zeusRequiredRoleIds = (process.env.ZEUS_REQUIRED_ROLE_IDS || "")
+            .split(",")
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0);
 
         if (!token) {
             throw new Error('BD_DISCORD_TOKEN environment variable is required');
@@ -50,7 +59,12 @@ export class ConfigLoader {
                 s3: channelS3,
                 s4: channelS4,
                 s5: channelS5,
+                mainop: channelMainOp,
                 logs: channelLogs,
+            },
+            permissions: {
+                mainOpAdminRoleIds,
+                zeusRequiredRoleIds,
             },
         };
     }
