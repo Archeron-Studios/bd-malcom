@@ -6,8 +6,6 @@ import * as http from "http";
 import { ConfigLoader } from "../../classes/ConfigLoader.js";
 import { Logger } from "../../classes/Logger.js";
 
-const config = ConfigLoader.loadConfig();
-
 export async function handleUploadPbo(interaction: ChatInputCommandInteraction): Promise<void> {
     await interaction.deferReply();
 
@@ -79,7 +77,7 @@ export async function handleSendPbo(interaction: ChatInputCommandInteraction): P
         }
 
         // Create temp directory if it doesn't exist
-        const tempDir = path.resolve(config.pboUploadDir);
+        const tempDir = path.resolve(ConfigLoader.getConfig().pboUploadDir);
         if (!fs.existsSync(tempDir)) {
             fs.mkdirSync(tempDir, { recursive: true });
         }

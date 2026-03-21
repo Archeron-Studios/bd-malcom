@@ -34,6 +34,11 @@ export default class CustomClient extends Client implements ICustomClient {
         this.config = ConfigLoader.loadConfig();
     }
 
+    /** Sync in-memory config after `data/botSettings.json` is updated (e.g. admin UI save). */
+    reloadRuntimeConfig(): void {
+        this.config = ConfigLoader.getConfig();
+    }
+
     Init(): void {
         // Initialize logger first
         Logger.initialize();

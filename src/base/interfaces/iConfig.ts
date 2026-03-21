@@ -26,6 +26,25 @@ export interface IRoleMappings {
     sshops: Record<string, string | string[]>;
 }
 
+/** Persisted in `data/botSettings.json` — safe to edit via admin UI (no Discord token). */
+export interface IBotSettings {
+    helloChannelId: string;
+    pboUploadDir: string;
+    channels: {
+        s1: string;
+        s2: string;
+        s3: string;
+        s4: string;
+        s5: string;
+        mainop: string;
+        logs: string;
+    };
+    permissions: {
+        mainOpAdminRoleIds: string[];
+        zeusRequiredRoleIds: string[];
+    };
+}
+
 export interface IConfig {
     token: string;
     clientId: string;

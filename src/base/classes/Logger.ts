@@ -2,8 +2,101 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 export class Logger {
-    private static logFilePath: string;
+    private static logFilePath: string | undefined;
     private static logDir: string = './logs';
+
+    /** Resolved absolute path to the logs directory (under process.cwd()). */
+    public static getLogsDirectory(): string {
+        return path.resolve(process.cwd(), this.logDir);
+    }
+
+    /** List `*.txt` log files in the logs directory, newest first. */
+    public static listLogFiles(): Array<{ name: string; size: number; mtimeMs: number }> {
+        const dir = this.getLogsDirectory();
+        if (!fs.existsSync(dir)) {
+            return [];
+        }
+        const names = fs.readdirSync(dir);
+        const out: Array<{ name: string; size: number; mtimeMs: number }> = [];
+        for (const name of names) {
+            if (!name.endsWith('.txt')) continue;
+            const full = path.join(dir, name);
+            let st: fs.Stats;
+            try {
+                st = fs.statSync(full);
+            } catch {
+                continue;
+            }
+            if (!st.isFile()) continue;
+            out.push({ name, size: st.size, mtimeMs: st.mtimeMs });
+        }
+        out.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        return out;
+    }
+
+    /**
+     * Read the tail of a log file. `fileName` must be a basename only (e.g. `bot-2025-....txt`).
+     */
+    public static readLogTail(
+        fileName: string,
+        maxLines: number
+    ): { content: string; linesReturned: number; fileSize: number; truncated: boolean } {
+        const base = path.basename(fileName);
+        if (base !== fileName || base.includes('..') || base.length === 0) {
+            throw new Error('Invalid log file name');
+        }
+        const dir = this.getLogsDirectory();
+        const full = path.resolve(dir, base);
+        const rel = path.relative(dir, full);
+        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+            throw new Error('Invalid log path');
+        }
+        if (!fs.existsSync(full)) {
+            throw new Error('Log file not found');
+        }
+        const st = fs.statSync(full);
+        if (!st.isFile()) {
+            throw new Error('Not a file');
+        }
+        const cap = Math.min(Math.max(maxLines, 1), 10_000);
+        const buf = fs.readFileSync(full);
+        const text = buf.toString('utf-8');
+        const allLines = text.split(/\n/);
+        const slice = allLines.length > cap ? allLines.slice(-cap) : allLines;
+        const truncated = allLines.length > slice.length;
+        return {
+            content: slice.join('\n'),
+            linesReturned: slice.length,
+            fileSize: st.size,
+            truncated,
+        };
+    }
+
+    /** Full file read for download; max 15MB. Same basename rules as {@link readLogTail}. */
+    public static readLogFileForDownload(fileName: string): Buffer {
+        const base = path.basename(fileName);
+        if (base !== fileName || base.includes('..') || base.length === 0) {
+            throw new Error('Invalid log file name');
+        }
+        const dir = this.getLogsDirectory();
+        const full = path.resolve(dir, base);
+        const rel = path.relative(dir, full);
+        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+            throw new Error('Invalid log path');
+        }
+        if (!fs.existsSync(full)) {
+            throw new Error('Log file not found');
+        }
+        const st = fs.statSync(full);
+        if (!st.isFile()) {
+            throw new Error('Not a file');
+        }
+        const max = 15 * 1024 * 1024;
+        if (st.size > max) {
+            throw new Error(`File too large (max ${max} bytes). Use tail view instead.`);
+        }
+        return fs.readFileSync(full);
+    }
 
     /**
      * Initialize the logger - creates log directory and file
@@ -108,7 +201,7 @@ export class Logger {
     /**
      * Get the current log file path
      */
-    public static getLogFilePath(): string {
+    public static getLogFilePath(): string | undefined {
         return this.logFilePath;
     }
 }

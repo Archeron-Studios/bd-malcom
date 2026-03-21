@@ -1,0 +1,17 @@
+{
+  "helloChannelId": "",
+  "pboUploadDir": "./temp/pbo_uploads",
+  "channels": {
+    "s1": "",
+    "s2": "",
+    "s3": "",
+    "s4": "",
+    "s5": "",
+    "mainop": "",
+    "logs": ""
+  },
+  "permissions": {
+    "mainOpAdminRoleIds": [],
+    "zeusRequiredRoleIds": []
+  }
+}

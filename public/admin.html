@@ -1,0 +1,1299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Malcom — admin</title>
+  <style>
+    :root {
+      --bg: #1e1f22;
+      --panel: #2b2d31;
+      --border: #3f4147;
+      --text: #f2f3f5;
+      --muted: #b5bac1;
+      --accent: #5865f2;
+      --accent-dim: #4752c4;
+      --err: #ed4245;
+      --ok: #3ba55d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      line-height: 1.45;
+      min-height: 100vh;
+    }
+    .wrap {
+      max-width: 56rem;
+      margin: 0 auto;
+      padding: 1rem 1.25rem 2rem;
+    }
+    h1 { font-size: 1.2rem; font-weight: 600; margin: 0 0 0.35rem; }
+    p.sub { color: var(--muted); font-size: 0.8rem; margin: 0 0 1rem; }
+    .token-bar {
+      display: grid;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+      padding: 0.85rem 1rem;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .token-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+    label { font-size: 0.75rem; color: var(--muted); }
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
+      padding: 0.45rem 0.55rem;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.85rem;
+    }
+    input[type="text"], input[type="password"], textarea { width: 100%; max-width: 100%; }
+    input#adminWebToken.token-input { width: 100%; max-width: none; display: block; }
+    textarea { font-family: ui-monospace, Consolas, monospace; min-height: 5rem; }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+      margin-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.25rem;
+    }
+    .tabs button {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 0.45rem 0.75rem;
+      border-radius: 6px 6px 0 0;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .tabs button:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+    .tabs button.active {
+      color: var(--text);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-bottom-color: var(--panel);
+      margin-bottom: -1px;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    fieldset {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--panel);
+      padding: 0.85rem 1rem 0.5rem;
+      margin: 0 0 0.75rem;
+    }
+    legend { font-size: 0.75rem; color: var(--muted); padding: 0 0.35rem; }
+    details.adv { margin-bottom: 0.75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+    details.adv > summary {
+      cursor: pointer;
+      padding: 0.6rem 0.85rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+      list-style: none;
+    }
+    details.adv > summary::-webkit-details-marker { display: none; }
+    details.adv[open] > summary { border-bottom: 1px solid var(--border); color: var(--text); }
+    details.adv .inner { padding: 0.85rem 1rem 0.25rem; }
+    .row { display: grid; gap: 0.65rem; }
+    @media (min-width: 640px) {
+      .row.cols-2 { grid-template-columns: 1fr 1fr; }
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; margin: 0.5rem 0; }
+    button.primary {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 0.45rem 0.9rem;
+      border-radius: 4px;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    button.primary:hover { background: var(--accent-dim); }
+    button.secondary {
+      background: var(--border);
+      color: var(--text);
+      border: none;
+      padding: 0.45rem 0.9rem;
+      border-radius: 4px;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    #adminStatus { font-size: 0.8rem; min-height: 1.2rem; margin-bottom: 0.5rem; }
+    #adminStatus.err { color: var(--err); }
+    #adminStatus.ok { color: var(--ok); }
+    .stat-grid {
+      display: grid;
+      gap: 0.65rem;
+      grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+      margin-bottom: 0.75rem;
+    }
+    .stat {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.65rem 0.85rem;
+    }
+    .stat .k { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .stat .v { font-size: 1rem; font-weight: 600; margin-top: 0.15rem; word-break: break-all; }
+    .log-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: flex-end;
+      margin-bottom: 0.65rem;
+    }
+    .log-toolbar label { display: block; margin-bottom: 0.2rem; }
+    .log-pre-wrap {
+      position: relative;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #111214;
+      max-height: min(70vh, 32rem);
+      overflow: auto;
+    }
+    pre#logPre {
+      margin: 0;
+      padding: 0.75rem 1rem;
+      font-size: 0.72rem;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #dcddde;
+    }
+    pre#logPre mark { background: #f0b232; color: #111; padding: 0 1px; }
+    .json-pre {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #111214;
+      padding: 0.85rem 1rem;
+      font-size: 0.75rem;
+      overflow: auto;
+      max-height: min(65vh, 28rem);
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #b9bbbe;
+    }
+    #rolesEditor {
+      margin-top: 0.35rem;
+    }
+    #rolesEditor fieldset {
+      margin-bottom: 0.75rem;
+    }
+    table.role-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+    }
+    table.role-table th {
+      text-align: left;
+      color: var(--muted);
+      font-weight: 600;
+      padding: 0.35rem 0.5rem;
+      border-bottom: 1px solid var(--border);
+    }
+    table.role-table td {
+      padding: 0.35rem 0.5rem;
+      border-bottom: 1px solid rgba(0,0,0,0.25);
+      vertical-align: middle;
+    }
+    table.role-table td input { width: 100%; min-width: 0; }
+    table.role-table .col-actions { width: 5.5rem; white-space: nowrap; }
+    button.btn-small {
+      padding: 0.28rem 0.55rem;
+      font-size: 0.75rem;
+    }
+    .hint { font-size: 0.75rem; color: var(--muted); margin-top: 0.35rem; }
+    .chk { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.8rem; color: var(--muted); cursor: pointer; }
+    .chk input { accent-color: var(--accent); }
+    .banner-file {
+      background: #2c2118;
+      border: 1px solid #8b5a2b;
+      color: #e8d4bc;
+      padding: 0.75rem 1rem;
+      border-radius: 8px;
+      margin-bottom: 1rem;
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+    .banner-file code { font-size: 0.78rem; }
+    .banner-file .row-api {
+      margin-top: 0.6rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      align-items: center;
+    }
+    .banner-file .row-api label { flex: 1 0 100%; font-size: 0.75rem; color: #d4c4a8; }
+    .banner-file .row-api input { flex: 1; min-width: 12rem; max-width: 28rem; }
+    .token-input {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.8rem;
+      padding: 0.55rem 0.65rem;
+    }
+    .token-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; margin-top: 0.45rem; }
+    .auth-panel { border: 1px solid var(--border); }
+    #authHint {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin: 0 0 0.75rem;
+      padding: 0.5rem 0.75rem;
+      background: var(--panel);
+      border-radius: 6px;
+      border-left: 3px solid var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Malcom admin</h1>
+    <p class="sub">Runtime settings, logs, and status. Secrets stay in <code>.env</code>. Open this page from the bot (<code>http://127.0.0.1:3099/</code> by default), not by double‑clicking <code>admin.html</code>.</p>
+
+    <p id="authHint"><strong>Sign in below</strong> (username / password from <code>ADMIN_WEB_USER</code> and <code>ADMIN_WEB_PASSWORD</code>), or use the static token field if you only use <code>ADMIN_WEB_TOKEN</code>. Scroll up if you do not see the fields.</p>
+
+    <div id="fileOriginBanner" class="banner-file" style="display: none;">
+      <strong>You opened this file from disk (<code>file://</code>).</strong> Browsers block API calls to your bot unless you set its URL below (same as in the startup log, e.g. <code>http://127.0.0.1:3099</code>). Prefer opening the admin page from that URL instead.
+      <div class="row-api">
+        <label for="apiBaseInput">API base URL</label>
+        <input type="text" id="apiBaseInput" class="token-input" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:3099" />
+        <button type="button" class="secondary" id="btnSaveApiBase">Save URL</button>
+      </div>
+    </div>
+
+    <div id="loginPanel" class="token-bar auth-panel">
+      <label>Admin sign-in</label>
+      <p class="hint" style="margin-top: 0.25rem;">
+        This is <strong>not</strong> your Discord bot token (<code>BD_DISCORD_TOKEN</code>). Use the username and password you set in <code>.env</code> as <code>ADMIN_WEB_USER</code> and <code>ADMIN_WEB_PASSWORD</code>.
+      </p>
+      <div class="row cols-2">
+        <div>
+          <label for="loginUser">Username</label>
+          <input type="text" id="loginUser" class="token-input" spellcheck="false" autocapitalize="off" autocomplete="username" />
+        </div>
+        <div>
+          <label for="loginPass">Password</label>
+          <input type="password" id="loginPass" class="token-input" autocomplete="current-password" />
+        </div>
+      </div>
+      <div class="token-actions">
+        <button type="button" class="primary" id="btnSignIn">Sign in</button>
+        <button type="button" class="secondary" id="btnSignOut">Sign out</button>
+      </div>
+      <p id="authLegacyLink" class="hint" style="display: none;">
+        <button type="button" class="secondary" id="btnToggleLegacy">Use static <code>ADMIN_WEB_TOKEN</code> instead</button>
+      </p>
+    </div>
+
+    <div id="tokenPanel" class="token-bar auth-panel" style="display: none;">
+      <label for="adminWebToken">Static bearer (<code>ADMIN_WEB_TOKEN</code> in <code>.env</code>)</label>
+      <p class="hint" style="margin-top: 0.25rem;">This is <strong>not</strong> your Discord bot token. Only paste the value of <code>ADMIN_WEB_TOKEN</code> if your server is configured for legacy bearer auth.</p>
+      <input type="text" id="adminWebToken" class="token-input" spellcheck="false" autocapitalize="off" autocomplete="off" inputmode="text" placeholder="ADMIN_WEB_TOKEN value only" />
+      <div class="token-actions">
+        <label class="chk"><input type="checkbox" id="rememberToken" /> Remember for this tab</label>
+        <button type="button" class="secondary" id="btnMaskToken" title="Mask for screen sharing">Mask</button>
+        <button type="button" class="secondary" id="btnClearToken">Clear</button>
+      </div>
+      <p id="backToLoginRow" class="hint" style="display: none;">
+        <button type="button" class="secondary" id="btnBackToLogin">Back to username / password sign-in</button>
+      </p>
+    </div>
+
+    <div id="status"></div>
+
+    <nav class="tabs" role="tablist">
+      <button type="button" class="active" data-tab="dash" role="tab" aria-selected="true">Dashboard</button>
+      <button type="button" data-tab="settings" role="tab" aria-selected="false">Settings</button>
+      <button type="button" data-tab="logs" role="tab" aria-selected="false">Logs</button>
+      <button type="button" data-tab="roles" role="tab" aria-selected="false">Role mappings</button>
+    </nav>
+
+    <!-- Dashboard -->
+    <section id="panel-dash" class="panel active" role="tabpanel">
+      <div class="actions">
+        <button type="button" class="primary" id="btnStatusRefresh">Refresh status</button>
+        <button type="button" class="secondary" id="btnConfigReload" title="Reload botSettings + roleMappings from disk">Reload config from disk</button>
+      </div>
+      <div class="stat-grid" id="statGrid">
+        <div class="stat"><div class="k">Package</div><div class="v" id="stPkg">—</div></div>
+        <div class="stat"><div class="k">Uptime</div><div class="v" id="stUp">—</div></div>
+        <div class="stat"><div class="k">Node</div><div class="v" id="stNode">—</div></div>
+        <div class="stat"><div class="k">Memory (RSS)</div><div class="v" id="stMem">—</div></div>
+        <div class="stat"><div class="k">Discord</div><div class="v" id="stDc">—</div></div>
+        <div class="stat"><div class="k">Bot</div><div class="v" id="stTag">—</div></div>
+        <div class="stat"><div class="k">Guilds</div><div class="v" id="stGuilds">—</div></div>
+        <div class="stat"><div class="k">WS ping</div><div class="v" id="stPing">—</div></div>
+      </div>
+      <p class="hint">“Reload config from disk” picks up manual edits to <code>data/botSettings.json</code> and <code>data/roleMappings.json</code> without restarting the process.</p>
+    </section>
+
+    <!-- Settings -->
+    <section id="panel-settings" class="panel" role="tabpanel">
+      <div class="actions">
+        <button type="button" class="primary" id="btnLoad">Load settings</button>
+        <button type="button" class="secondary" id="btnSave">Save</button>
+      </div>
+
+      <details class="adv" open>
+        <summary>Paths &amp; channels</summary>
+        <div class="inner">
+          <div class="row cols-2">
+            <div>
+              <label for="helloChannelId">Hello channel ID</label>
+              <input type="text" id="helloChannelId" />
+            </div>
+            <div>
+              <label for="pboUploadDir">PBO upload directory</label>
+              <input type="text" id="pboUploadDir" />
+            </div>
+          </div>
+          <div class="row cols-2">
+            <div><label for="ch_s1">S1</label><input type="text" id="ch_s1" data-ch="s1" /></div>
+            <div><label for="ch_s2">S2</label><input type="text" id="ch_s2" data-ch="s2" /></div>
+            <div><label for="ch_s3">S3</label><input type="text" id="ch_s3" data-ch="s3" /></div>
+            <div><label for="ch_s4">S4</label><input type="text" id="ch_s4" data-ch="s4" /></div>
+            <div><label for="ch_s5">S5</label><input type="text" id="ch_s5" data-ch="s5" /></div>
+            <div><label for="ch_mainop">Main op</label><input type="text" id="ch_mainop" data-ch="mainop" /></div>
+            <div><label for="ch_logs">Logs channel</label><input type="text" id="ch_logs" data-ch="logs" /></div>
+          </div>
+        </div>
+      </details>
+
+      <details class="adv" open>
+        <summary>Permission role IDs</summary>
+        <div class="inner">
+          <div class="row">
+            <div>
+              <label for="mainOpAdminRoleIds">Main op admin (comma or newline)</label>
+              <textarea id="mainOpAdminRoleIds"></textarea>
+            </div>
+            <div>
+              <label for="zeusRequiredRoleIds">Zeus / PBO (comma or newline)</label>
+              <textarea id="zeusRequiredRoleIds"></textarea>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- Logs -->
+    <section id="panel-logs" class="panel" role="tabpanel">
+      <p class="hint" id="logSessionHint">Active session log file will appear after the bot finishes starting.</p>
+      <div class="log-toolbar">
+        <div>
+          <label for="logFileSelect">Log file</label>
+          <select id="logFileSelect" style="min-width:14rem;"></select>
+        </div>
+        <div>
+          <label for="logLines">Lines (tail)</label>
+          <input type="number" id="logLines" min="50" max="10000" value="500" style="width:5rem;" />
+        </div>
+        <button type="button" class="primary" id="btnLogRefresh">Load tail</button>
+        <button type="button" class="secondary" id="btnLogDownload">Download</button>
+        <label class="chk">
+          <input type="checkbox" id="logAuto" />
+          Auto-refresh every <input type="number" id="logAutoSec" value="4" min="2" max="60" style="width:3rem;" /> s
+        </label>
+      </div>
+      <details class="adv" open style="margin-top:0.5rem;">
+        <summary>Line filters (on loaded tail — client-side)</summary>
+        <div class="inner">
+          <p class="hint" style="margin-top:0">Log lines follow <code>COMMAND:</code>, <code>EVENT:</code>, or <code>ERROR:</code>. Filters narrow what you see; combine them.</p>
+          <div class="row cols-2">
+            <div>
+              <label for="logFilterKind">Line type</label>
+              <select id="logFilterKind">
+                <option value="all">All</option>
+                <option value="command">Commands only</option>
+                <option value="event">Events only</option>
+                <option value="error">Errors + stack lines</option>
+                <option value="meta">Headers / banners only</option>
+              </select>
+            </div>
+            <div>
+              <label for="logFilterUserId">User ID (Discord snowflake)</label>
+              <input type="text" id="logFilterUserId" placeholder="Digits only, e.g. 1406709927359156284" spellcheck="false" />
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label for="logFilterAction">Contains text (event name, <code>/command</code>, substring)</label>
+              <input type="text" id="logFilterAction" placeholder="e.g. AutoSync, forcesync, MemberLeave" />
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label for="logFilter">Highlight within displayed lines</label>
+              <input type="text" id="logFilter" placeholder="Optional — marks matches in yellow" />
+            </div>
+          </div>
+        </div>
+      </details>
+      <div class="log-pre-wrap" style="margin-top:0.5rem;">
+        <pre id="logPre"><code id="logCode"></code></pre>
+      </div>
+      <p class="hint" id="logMeta"></p>
+    </section>
+
+    <!-- Role mappings -->
+    <section id="panel-roles" class="panel" role="tabpanel">
+      <div class="actions">
+        <button type="button" class="primary" id="btnRolesLoad">Load</button>
+        <button type="button" class="primary" id="btnRolesSave">Save</button>
+        <button type="button" class="secondary" id="btnRolesCopy">Copy JSON</button>
+      </div>
+      <p class="hint">Tables below mirror <code>data/roleMappings.json</code>. Use <strong>Key / label</strong> for the service-record value (assignment, rank, MOS, etc.) and <strong>Role ID(s)</strong> for one or more Discord role IDs (comma-separated). <strong>Save</strong> writes the file and reloads the bot config.</p>
+      <div id="rolesEditor"><p class="hint" style="margin-top:0">Click <strong>Load</strong> to fetch mappings (or start editing and Save to create the file).</p></div>
+      <details class="adv" style="margin-top: 0.75rem;">
+        <summary>Raw JSON preview</summary>
+        <div class="inner">
+          <pre class="json-pre" id="rolesPre" style="margin:0">—</pre>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const statusEl = $('adminStatus');
+
+    const IS_FILE = location.protocol === 'file:';
+    const TOKEN_KEY = 'malcom_admin_token';
+    const SESSION_KEY = 'malcom_admin_session';
+    const API_BASE_KEY = 'malcom_api_base';
+    const LOGIN_USER_KEY = 'malcom_admin_saved_username';
+
+    const authState = {
+      loginEnabled: false,
+      legacyTokenEnabled: false,
+    };
+    let useLegacyToken = false;
+
+    function getApiBase() {
+      if (IS_FILE) {
+        const b = localStorage.getItem(API_BASE_KEY) || 'http://127.0.0.1:3099';
+        return b.replace(/\/$/, '');
+      }
+      return '';
+    }
+
+    function apiUrl(path) {
+      return getApiBase() + path;
+    }
+
+    function setStatus(msg, kind) {
+      if (!statusEl) return;
+      statusEl.textContent = msg || '';
+      statusEl.className = kind || '';
+    }
+
+    function getBearer() {
+      const sess = sessionStorage.getItem(SESSION_KEY);
+      if (sess) return sess;
+      const w = $('adminWebToken');
+      const tok = w ? w.value.trim() : '';
+      if (tok) return tok;
+      throw new Error(
+        'Sign in above with ADMIN_WEB_USER / ADMIN_WEB_PASSWORD, or paste ADMIN_WEB_TOKEN — not your Discord bot token (BD_DISCORD_TOKEN).'
+      );
+    }
+
+    /** @deprecated use getBearer */
+    function getToken() {
+      return getBearer();
+    }
+
+    if (IS_FILE) {
+      $('fileOriginBanner').style.display = 'block';
+      $('apiBaseInput').value = localStorage.getItem(API_BASE_KEY) || 'http://127.0.0.1:3099';
+    }
+
+    $('btnSaveApiBase').addEventListener('click', () => {
+      const v = $('apiBaseInput').value.trim().replace(/\/$/, '');
+      localStorage.setItem(API_BASE_KEY, v);
+      setStatus('Saved API base URL. Try Refresh status again.', 'ok');
+    });
+
+    $('btnClearToken').addEventListener('click', () => {
+      $('adminWebToken').value = '';
+      sessionStorage.removeItem(TOKEN_KEY);
+      setStatus('Token cleared.', 'ok');
+    });
+
+    $('btnMaskToken').addEventListener('click', () => {
+      const el = $('adminWebToken');
+      const isHidden = el.type === 'password';
+      el.type = isHidden ? 'text' : 'password';
+      $('btnMaskToken').textContent = isHidden ? 'Mask' : 'Show';
+    });
+
+    $('rememberToken').checked = sessionStorage.getItem(TOKEN_KEY) != null;
+    if (sessionStorage.getItem(TOKEN_KEY)) {
+      $('adminWebToken').value = sessionStorage.getItem(TOKEN_KEY);
+    }
+    $('rememberToken').addEventListener('change', () => {
+      if ($('rememberToken').checked) {
+        sessionStorage.setItem(TOKEN_KEY, $('adminWebToken').value.trim());
+      } else {
+        sessionStorage.removeItem(TOKEN_KEY);
+      }
+    });
+    $('adminWebToken').addEventListener('input', () => {
+      if ($('rememberToken').checked) sessionStorage.setItem(TOKEN_KEY, $('adminWebToken').value.trim());
+    });
+    $('adminWebToken').addEventListener('change', () => {
+      if ($('rememberToken').checked) sessionStorage.setItem(TOKEN_KEY, $('adminWebToken').value.trim());
+    });
+
+    function applyAuthUi() {
+      const loginPanel = $('loginPanel');
+      const tokenPanel = $('tokenPanel');
+      const legacyLink = $('authLegacyLink');
+      const backToLogin = $('backToLoginRow');
+      const hint = $('authHint');
+
+      if (localStorage.getItem(LOGIN_USER_KEY)) {
+        $('loginUser').value = localStorage.getItem(LOGIN_USER_KEY);
+      }
+
+      if (!authState.loginEnabled && !authState.legacyTokenEnabled) {
+        if (loginPanel) loginPanel.style.display = '';
+        if (tokenPanel) tokenPanel.style.display = '';
+        if (legacyLink) legacyLink.style.display = 'none';
+        if (backToLogin) backToLogin.style.display = 'none';
+        if (hint) hint.innerHTML = '<strong>Could not detect auth mode from server.</strong> Try <strong>Sign in</strong> if you use ADMIN_WEB_USER/PASSWORD, or paste <code>ADMIN_WEB_TOKEN</code> below.';
+        setStatus('Server reported no admin auth — set ADMIN_WEB_USER + ADMIN_WEB_PASSWORD or ADMIN_WEB_TOKEN in .env and restart the bot.', 'err');
+        return;
+      }
+
+      if (hint) {
+        hint.innerHTML =
+          '<strong>Sign in below</strong> (username / password from <code>ADMIN_WEB_USER</code> and <code>ADMIN_WEB_PASSWORD</code>), or use the static token field if you only use <code>ADMIN_WEB_TOKEN</code>.';
+      }
+
+      if (authState.loginEnabled) {
+        if (loginPanel) loginPanel.style.display = '';
+        if (legacyLink) legacyLink.style.display = authState.legacyTokenEnabled ? '' : 'none';
+      } else {
+        if (loginPanel) loginPanel.style.display = 'none';
+      }
+
+      if (authState.legacyTokenEnabled && (!authState.loginEnabled || useLegacyToken)) {
+        if (tokenPanel) tokenPanel.style.display = '';
+        if (backToLogin) backToLogin.style.display = authState.loginEnabled ? '' : 'none';
+      } else {
+        if (tokenPanel) tokenPanel.style.display = 'none';
+        if (backToLogin) backToLogin.style.display = 'none';
+      }
+    }
+
+    $('btnToggleLegacy').addEventListener('click', () => {
+      useLegacyToken = true;
+      applyAuthUi();
+      setStatus('Using static token field. Paste ADMIN_WEB_TOKEN from .env (not Discord).', 'ok');
+    });
+
+    $('btnBackToLogin').addEventListener('click', () => {
+      useLegacyToken = false;
+      sessionStorage.removeItem(SESSION_KEY);
+      applyAuthUi();
+      setStatus('Use username and password sign-in.', 'ok');
+    });
+
+    $('btnSignIn').addEventListener('click', async () => {
+      setStatus('Signing in…');
+      try {
+        const r = await fetch(apiUrl('/api/login'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: $('loginUser').value.trim(),
+            password: $('loginPass').value,
+          }),
+        });
+        const text = await r.text();
+        let body;
+        try { body = text ? JSON.parse(text) : null; } catch { body = { error: text }; }
+        if (!r.ok) throw new Error((body && body.error) || text || r.statusText);
+        sessionStorage.setItem(SESSION_KEY, body.sessionToken);
+        localStorage.setItem(LOGIN_USER_KEY, $('loginUser').value.trim());
+        $('loginPass').value = '';
+        setStatus('Signed in.', 'ok');
+        await refreshStatus();
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    });
+
+    $('btnSignOut').addEventListener('click', async () => {
+      try {
+        const tok = sessionStorage.getItem(SESSION_KEY);
+        if (tok) {
+          await fetch(apiUrl('/api/logout'), {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + tok },
+          });
+        }
+      } catch (_) { /* ignore */ }
+      sessionStorage.removeItem(SESSION_KEY);
+      setStatus('Signed out.', 'ok');
+    });
+
+    async function fetchAuthConfig() {
+      const r = await fetch(apiUrl('/api/auth/method'));
+      const text = await r.text();
+      let body;
+      try { body = text ? JSON.parse(text) : null; } catch { throw new Error(text || 'Bad response'); }
+      if (!r.ok) throw new Error(body.error || text);
+      authState.loginEnabled = !!body.loginEnabled;
+      authState.legacyTokenEnabled = !!body.legacyTokenEnabled;
+      if (authState.loginEnabled && !authState.legacyTokenEnabled) {
+        useLegacyToken = false;
+      }
+      if (!authState.loginEnabled && authState.legacyTokenEnabled) {
+        useLegacyToken = true;
+      }
+    }
+
+    async function api(path, opts = {}) {
+      const token = getBearer();
+      let r;
+      try {
+        r = await fetch(apiUrl(path), {
+          ...opts,
+          headers: {
+            Authorization: 'Bearer ' + token,
+            ...(opts.headers || {}),
+          },
+        });
+      } catch (err) {
+        const hint = IS_FILE
+          ? 'Cannot reach the API. Check API base URL and that the bot is running. Use ADMIN_WEB_USER/PASSWORD or ADMIN_WEB_TOKEN as configured.'
+          : 'Cannot reach this page\'s server. Open the admin UI at the URL printed when the bot starts (e.g. http://127.0.0.1:3099/).';
+        throw new Error(err instanceof TypeError ? hint : String(err));
+      }
+      const text = await r.text();
+      let body;
+      try { body = text ? JSON.parse(text) : null; } catch { body = { error: text, _raw: true }; }
+      if (!r.ok) {
+        if (r.status === 401 && sessionStorage.getItem(SESSION_KEY)) {
+          sessionStorage.removeItem(SESSION_KEY);
+        }
+        const err = body && body.error ? body.error : text || r.statusText;
+        throw new Error(err);
+      }
+      return body;
+    }
+
+    function formatBytes(n) {
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+      return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+
+    function formatUptime(sec) {
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      const parts = [];
+      if (d) parts.push(d + 'd');
+      if (h) parts.push(h + 'h');
+      if (m) parts.push(m + 'm');
+      parts.push(s + 's');
+      return parts.join(' ');
+    }
+
+    // Tabs
+    document.querySelectorAll('.tabs button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-tab');
+        document.querySelectorAll('.tabs button').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
+        });
+        document.querySelectorAll('.panel').forEach((p) => {
+          p.classList.toggle('active', p.id === 'panel-' + id);
+        });
+        if (id === 'logs' && $('logFileSelect').options.length === 0) {
+          loadLogFileList().catch((e) => setStatus(e.message, 'err'));
+        }
+        if (id === 'dash') {
+          refreshStatus().catch((e) => setStatus(e.message, 'err'));
+        }
+      });
+    });
+
+    async function refreshStatus() {
+      setStatus('Loading status…');
+      try {
+        const s = await api('/api/status');
+        $('stPkg').textContent = s.packageVersion ?? '—';
+        $('stUp').textContent = formatUptime(s.uptimeSec ?? 0);
+        $('stNode').textContent = s.nodeVersion ?? '—';
+        $('stMem').textContent = s.memory ? formatBytes(s.memory.rss) : '—';
+        const d = s.discord || {};
+        $('stDc').textContent = d.ready ? 'Ready' : 'Not ready';
+        $('stTag').textContent = d.tag ?? '—';
+        $('stGuilds').textContent = d.guildCount != null ? String(d.guildCount) : '—';
+        $('stPing').textContent = d.pingMs != null ? d.pingMs + ' ms' : '—';
+        setStatus('Status updated.', 'ok');
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    }
+
+    $('btnStatusRefresh').addEventListener('click', refreshStatus);
+    $('btnConfigReload').addEventListener('click', async () => {
+      setStatus('Reloading config…');
+      try {
+        await api('/api/config/reload', { method: 'POST' });
+        setStatus('Config reloaded from disk.', 'ok');
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    });
+
+    function parseIdList(text) {
+      return text.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+    }
+
+    function fillForm(data) {
+      $('helloChannelId').value = data.helloChannelId || '';
+      $('pboUploadDir').value = data.pboUploadDir || '';
+      ['s1','s2','s3','s4','s5','mainop','logs'].forEach((k) => {
+        const el = document.querySelector('[data-ch="' + k + '"]');
+        if (el) el.value = (data.channels && data.channels[k]) || '';
+      });
+      $('mainOpAdminRoleIds').value = (data.permissions && data.permissions.mainOpAdminRoleIds || []).join('\n');
+      $('zeusRequiredRoleIds').value = (data.permissions && data.permissions.zeusRequiredRoleIds || []).join('\n');
+    }
+
+    function readForm() {
+      return {
+        helloChannelId: $('helloChannelId').value.trim(),
+        pboUploadDir: $('pboUploadDir').value.trim(),
+        channels: {
+          s1: $('ch_s1').value.trim(),
+          s2: $('ch_s2').value.trim(),
+          s3: $('ch_s3').value.trim(),
+          s4: $('ch_s4').value.trim(),
+          s5: $('ch_s5').value.trim(),
+          mainop: $('ch_mainop').value.trim(),
+          logs: $('ch_logs').value.trim(),
+        },
+        permissions: {
+          mainOpAdminRoleIds: parseIdList($('mainOpAdminRoleIds').value),
+          zeusRequiredRoleIds: parseIdList($('zeusRequiredRoleIds').value),
+        },
+      };
+    }
+
+    $('btnLoad').addEventListener('click', async () => {
+      setStatus('Loading settings…');
+      try {
+        const data = await api('/api/settings');
+        fillForm(data);
+        setStatus('Settings loaded.', 'ok');
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    });
+
+    $('btnSave').addEventListener('click', async () => {
+      setStatus('Saving…');
+      try {
+        await api('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readForm()) });
+        setStatus('Saved. Bot is using the new settings.', 'ok');
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    });
+
+    let logTimer = null;
+    let lastLogRaw = '';
+    let lastLogMetaBase = '';
+
+    function getFilterOpts() {
+      const kindEl = $('logFilterKind');
+      const uidEl = $('logFilterUserId');
+      const actEl = $('logFilterAction');
+      return {
+        kind: kindEl ? kindEl.value : 'all',
+        userId: uidEl ? uidEl.value.trim() : '',
+        action: actEl ? actEl.value.trim().toLowerCase() : '',
+      };
+    }
+
+    function classifyLogLine(line) {
+      if (line.indexOf('] COMMAND:') !== -1) return 'command';
+      if (line.indexOf('] EVENT:') !== -1) return 'event';
+      if (line.indexOf('] ERROR:') !== -1) return 'error';
+      if (/^\s+Stack:/i.test(line)) return 'stack';
+      const t = line.trim();
+      if (!t) return 'meta';
+      if (t.indexOf('=') === 0 || t.indexOf('Bot Started:') !== -1) return 'meta';
+      return 'other';
+    }
+
+    function filterLogLines(raw, opts) {
+      const kind = opts.kind || 'all';
+      const userId = (opts.userId || '').trim();
+      const action = (opts.action || '').trim().toLowerCase();
+      const lines = raw.split(/\r?\n/);
+      const out = [];
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const c = classifyLogLine(line);
+        if (kind !== 'all') {
+          if (kind === 'command' && c !== 'command') continue;
+          if (kind === 'event' && c !== 'event') continue;
+          if (kind === 'error' && c !== 'error' && c !== 'stack') continue;
+          if (kind === 'meta' && c !== 'meta') continue;
+        }
+        if (userId && line.indexOf(userId) === -1) continue;
+        if (action && line.toLowerCase().indexOf(action) === -1) continue;
+        out.push(line);
+      }
+      return out.join('\n');
+    }
+
+    function applyLogHighlight(text, q) {
+      const code = $('logCode');
+      if (!code) return;
+      if (!q || !q.trim()) {
+        code.textContent = text;
+        return;
+      }
+      const esc = (s) => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      const parts = text.split(new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'));
+      code.innerHTML = parts.map((p, i) => {
+        if (i % 2 === 1) return '<mark>' + esc(p) + '</mark>';
+        return esc(p);
+      }).join('');
+    }
+
+    function applyLogView() {
+      const filtered = filterLogLines(lastLogRaw, getFilterOpts());
+      applyLogHighlight(filtered, $('logFilter') ? $('logFilter').value.trim() : '');
+      const metaEl = $('logMeta');
+      if (!metaEl) return;
+      const total = lastLogRaw ? lastLogRaw.split(/\r?\n/).length : 0;
+      const shown = filtered ? filtered.split(/\r?\n/).length : 0;
+      const o = getFilterOpts();
+      const useFilter =
+        o.kind !== 'all' || (o.userId && o.userId.length > 0) || (o.action && o.action.length > 0);
+      let extra = '';
+      if (lastLogRaw && useFilter) {
+        extra = ' · Showing ' + shown + ' of ' + total + ' lines (after filters)';
+      }
+      metaEl.textContent = lastLogMetaBase + extra;
+    }
+
+    async function loadLogTail() {
+      const name = $('logFileSelect').value;
+      if (!name) throw new Error('Select a log file.');
+      const lines = Math.min(10000, Math.max(50, parseInt($('logLines').value, 10) || 500));
+      const data = await api('/api/logs/tail?file=' + encodeURIComponent(name) + '&lines=' + lines);
+      const raw = data.content != null ? data.content : '';
+      lastLogRaw = raw;
+      let meta =
+        data.fileSize != null
+          ? formatBytes(data.fileSize) + ' · ' + data.linesReturned + ' lines'
+          : '';
+      if (data.truncated) meta += ' (tail only)';
+      lastLogMetaBase = meta;
+      applyLogView();
+    }
+
+    async function loadLogFileList() {
+      const data = await api('/api/logs/files');
+      const sel = $('logFileSelect');
+      sel.innerHTML = '';
+      (data.files || []).forEach((f) => {
+        const opt = document.createElement('option');
+        opt.value = f.name;
+        opt.textContent = f.name + ' · ' + formatBytes(f.size);
+        sel.appendChild(opt);
+      });
+      if (data.currentPath) {
+        $('logSessionHint').textContent = 'Current session log: ' + data.currentPath;
+        const base = data.currentPath.replace(/^.*[/\\]/, '');
+        for (let i = 0; i < sel.options.length; i++) {
+          if (sel.options[i].value === base) { sel.selectedIndex = i; break; }
+        }
+      } else {
+        $('logSessionHint').textContent = 'Logger not initialized yet, or no session file.';
+      }
+    }
+
+    $('btnLogRefresh').addEventListener('click', async () => {
+      setStatus('Loading log…');
+      try {
+        await loadLogTail();
+        setStatus('Log loaded.', 'ok');
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    });
+
+    $('logFilter').addEventListener('input', applyLogView);
+    if ($('logFilterKind')) $('logFilterKind').addEventListener('change', applyLogView);
+    if ($('logFilterUserId')) $('logFilterUserId').addEventListener('input', applyLogView);
+    if ($('logFilterAction')) $('logFilterAction').addEventListener('input', applyLogView);
+
+    $('btnLogDownload').addEventListener('click', async () => {
+      const name = $('logFileSelect').value;
+      if (!name) { setStatus('Select a log file.', 'err'); return; }
+      setStatus('Downloading…');
+      try {
+        const token = getToken();
+        const r = await fetch(apiUrl('/api/logs/download?file=' + encodeURIComponent(name)), {
+          headers: { Authorization: 'Bearer ' + token },
+        });
+        if (!r.ok) {
+          const t = await r.text();
+          let err = t;
+          try { err = JSON.parse(t).error || t; } catch (_) {}
+          throw new Error(err);
+        }
+        const blob = await r.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = name;
+        a.click();
+        URL.revokeObjectURL(a.href);
+        setStatus('Download started.', 'ok');
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    });
+
+    function scheduleLogAuto() {
+      if (logTimer) { clearInterval(logTimer); logTimer = null; }
+      if (!$('logAuto').checked) return;
+      const sec = Math.min(60, Math.max(2, parseInt($('logAutoSec').value, 10) || 4));
+      $('logAutoSec').value = String(sec);
+      logTimer = setInterval(() => {
+        if (!$('logAuto').checked || !document.getElementById('panel-logs').classList.contains('active')) return;
+        loadLogTail().catch(() => {});
+      }, sec * 1000);
+    }
+    $('logAuto').addEventListener('change', scheduleLogAuto);
+    $('logAutoSec').addEventListener('change', scheduleLogAuto);
+
+    const ROLE_MAP_SECTIONS = ['assignments', 'ranks', 'mos', 'trainedMOS', 'sshops'];
+    const ROLE_SECTION_LABELS = {
+      assignments: 'Assignments',
+      ranks: 'Ranks',
+      mos: 'MOS',
+      trainedMOS: 'Trained MOS',
+      sshops: 'Staff shops',
+    };
+
+    function valueToIdsString(v) {
+      if (v === undefined || v === null) return '';
+      if (Array.isArray(v)) return v.join(', ');
+      return String(v);
+    }
+
+    function parseRoleIdsField(s) {
+      if (!s || !String(s).trim()) return [];
+      return String(s).split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+    }
+
+    function recordValueFromIdsString(s) {
+      const ids = parseRoleIdsField(s);
+      if (ids.length === 0) return null;
+      if (ids.length === 1) return ids[0];
+      return ids;
+    }
+
+    function collectRoleMappingsFromDom() {
+      const defaultRoles = [];
+      const defBody = $('rolesDefaultBody');
+      if (defBody) {
+        defBody.querySelectorAll('tr').forEach((tr) => {
+          const inp = tr.querySelector('input[data-field="defaultRoleId"]');
+          if (inp) {
+            const id = inp.value.trim();
+            if (id) defaultRoles.push(id);
+          }
+        });
+      }
+      const out = {
+        assignments: {},
+        ranks: {},
+        mos: {},
+        trainedMOS: {},
+        sshops: {},
+      };
+      for (const sec of ROLE_MAP_SECTIONS) {
+        const tbody = $('rolesMapBody_' + sec);
+        if (!tbody) continue;
+        tbody.querySelectorAll('tr').forEach((tr) => {
+          const keyInp = tr.querySelector('input[data-field="mapKey"]');
+          const idsInp = tr.querySelector('input[data-field="mapIds"]');
+          if (!keyInp || !idsInp) return;
+          const key = keyInp.value.trim();
+          const val = recordValueFromIdsString(idsInp.value);
+          if (!key || val === null) return;
+          out[sec][key] = val;
+        });
+      }
+      const payload = { ...out };
+      if (defaultRoles.length) payload.defaultRoles = defaultRoles;
+      return payload;
+    }
+
+    function syncRolesJsonPre(obj) {
+      $('rolesPre').textContent = JSON.stringify(obj, null, 2);
+    }
+
+    function makeDefaultRoleRow(roleId) {
+      const tr = document.createElement('tr');
+      const td1 = document.createElement('td');
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.setAttribute('data-field', 'defaultRoleId');
+      inp.placeholder = 'Discord role ID';
+      inp.value = roleId || '';
+      td1.appendChild(inp);
+      const td2 = document.createElement('td');
+      td2.className = 'col-actions';
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'secondary btn-small';
+      rm.setAttribute('data-role', 'remove-default');
+      rm.textContent = 'Remove';
+      td2.appendChild(rm);
+      tr.appendChild(td1);
+      tr.appendChild(td2);
+      return tr;
+    }
+
+    function makeMapRow(key, val) {
+      const tr = document.createElement('tr');
+      const td1 = document.createElement('td');
+      const kInp = document.createElement('input');
+      kInp.type = 'text';
+      kInp.setAttribute('data-field', 'mapKey');
+      kInp.placeholder = 'Key / label';
+      kInp.value = key || '';
+      td1.appendChild(kInp);
+      const td2 = document.createElement('td');
+      const vInp = document.createElement('input');
+      vInp.type = 'text';
+      vInp.setAttribute('data-field', 'mapIds');
+      vInp.placeholder = 'Role ID(s), comma-separated';
+      vInp.value = valueToIdsString(val);
+      td2.appendChild(vInp);
+      const td3 = document.createElement('td');
+      td3.className = 'col-actions';
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'secondary btn-small';
+      rm.setAttribute('data-role', 'remove-map');
+      rm.textContent = 'Remove';
+      td3.appendChild(rm);
+      tr.appendChild(td1);
+      tr.appendChild(td2);
+      tr.appendChild(td3);
+      return tr;
+    }
+
+    function renderRolesEditor(data) {
+      const el = $('rolesEditor');
+      el.innerHTML = '';
+
+      const def = Array.isArray(data.defaultRoles) ? data.defaultRoles : [];
+      const fs = document.createElement('fieldset');
+      const leg = document.createElement('legend');
+      leg.textContent = 'Default roles';
+      fs.appendChild(leg);
+      const p = document.createElement('p');
+      p.className = 'hint';
+      p.style.marginTop = '0';
+      p.textContent = 'Applied to every synced member (baseline Discord roles).';
+      fs.appendChild(p);
+      const tbl = document.createElement('table');
+      tbl.className = 'role-table';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      ['Role ID', ''].forEach((h, i) => {
+        const th = document.createElement('th');
+        th.textContent = h;
+        if (i === 1) th.className = 'col-actions';
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const defBody = document.createElement('tbody');
+      defBody.id = 'rolesDefaultBody';
+      const defRows = def.length ? def : [''];
+      defRows.forEach((id) => defBody.appendChild(makeDefaultRoleRow(id)));
+      tbl.appendChild(defBody);
+      fs.appendChild(tbl);
+      const addDef = document.createElement('div');
+      addDef.className = 'actions';
+      addDef.style.marginTop = '0.35rem';
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'secondary btn-small';
+      b.setAttribute('data-role', 'add-default');
+      b.textContent = 'Add row';
+      addDef.appendChild(b);
+      fs.appendChild(addDef);
+      el.appendChild(fs);
+
+      for (const sec of ROLE_MAP_SECTIONS) {
+        const rec = data[sec] && typeof data[sec] === 'object' ? data[sec] : {};
+        const entries = Object.entries(rec);
+        const f2 = document.createElement('fieldset');
+        const leg2 = document.createElement('legend');
+        leg2.textContent = ROLE_SECTION_LABELS[sec] || sec;
+        f2.appendChild(leg2);
+        const tbl2 = document.createElement('table');
+        tbl2.className = 'role-table';
+        const thead2 = document.createElement('thead');
+        const hr2 = document.createElement('tr');
+        ['Key / label', 'Role ID(s)', ''].forEach((h, i) => {
+          const th = document.createElement('th');
+          th.textContent = h;
+          if (i === 2) th.className = 'col-actions';
+          hr2.appendChild(th);
+        });
+        thead2.appendChild(hr2);
+        tbl2.appendChild(thead2);
+        const mapBody = document.createElement('tbody');
+        mapBody.id = 'rolesMapBody_' + sec;
+        const rows = entries.length ? entries : [['', '']];
+        rows.forEach(([k, v]) => mapBody.appendChild(makeMapRow(k, v)));
+        tbl2.appendChild(mapBody);
+        f2.appendChild(tbl2);
+        const addRow = document.createElement('div');
+        addRow.className = 'actions';
+        addRow.style.marginTop = '0.35rem';
+        const b2 = document.createElement('button');
+        b2.type = 'button';
+        b2.className = 'secondary btn-small';
+        b2.setAttribute('data-role', 'add-map');
+        b2.setAttribute('data-section', sec);
+        b2.textContent = 'Add row';
+        addRow.appendChild(b2);
+        f2.appendChild(addRow);
+        el.appendChild(f2);
+      }
+    }
+
+    $('rolesEditor').addEventListener('click', (e) => {
+      const t = e.target;
+      if (!(t instanceof HTMLElement)) return;
+      const role = t.getAttribute('data-role');
+      if (!role) return;
+      if (role === 'add-default') {
+        const body = $('rolesDefaultBody');
+        if (body) body.appendChild(makeDefaultRoleRow(''));
+        return;
+      }
+      if (role === 'remove-default') {
+        const tr = t.closest('tr');
+        if (tr && tr.parentElement) tr.remove();
+        return;
+      }
+      if (role === 'add-map') {
+        const sec = t.getAttribute('data-section');
+        if (!sec) return;
+        const body = $('rolesMapBody_' + sec);
+        if (body) body.appendChild(makeMapRow('', ''));
+        return;
+      }
+      if (role === 'remove-map') {
+        const tr = t.closest('tr');
+        if (tr && tr.parentElement) tr.remove();
+      }
+    });
+
+    const EMPTY_ROLE_MAPPINGS = {
+      assignments: {},
+      ranks: {},
+      mos: {},
+      trainedMOS: {},
+      sshops: {},
+    };
+
+    $('btnRolesLoad').addEventListener('click', async () => {
+      setStatus('Loading role mappings…');
+      try {
+        const res = await api('/api/data/role-mappings');
+        renderRolesEditor(res.data);
+        syncRolesJsonPre(res.data);
+        setStatus('Loaded.', 'ok');
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    });
+
+    $('btnRolesSave').addEventListener('click', async () => {
+      if (!$('rolesDefaultBody')) {
+        renderRolesEditor(EMPTY_ROLE_MAPPINGS);
+      }
+      setStatus('Saving role mappings…');
+      try {
+        const payload = collectRoleMappingsFromDom();
+        await api('/api/data/role-mappings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const res = await api('/api/data/role-mappings');
+        renderRolesEditor(res.data);
+        syncRolesJsonPre(res.data);
+        setStatus('Saved. Bot config reloaded.', 'ok');
+      } catch (e) {
+        setStatus(e.message, 'err');
+      }
+    });
+
+    $('btnRolesCopy').addEventListener('click', async () => {
+      try {
+        let text = $('rolesPre').textContent || '';
+        if ($('rolesDefaultBody')) {
+          text = JSON.stringify(collectRoleMappingsFromDom(), null, 2);
+        }
+        await navigator.clipboard.writeText(text);
+        setStatus('Copied to clipboard.', 'ok');
+      } catch (e) {
+        setStatus('Copy failed: ' + e.message, 'err');
+      }
+    });
+
+    (async function init() {
+      try {
+        await fetchAuthConfig();
+        applyAuthUi();
+        if (authState.loginEnabled && sessionStorage.getItem(SESSION_KEY)) {
+          await refreshStatus().catch((e) => setStatus(e.message, 'err'));
+        } else if (!authState.loginEnabled && authState.legacyTokenEnabled && $('adminWebToken').value.trim()) {
+          await refreshStatus().catch((e) => setStatus(e.message, 'err'));
+        }
+      } catch (e) {
+        const hint = $('authHint');
+        if (hint) {
+          hint.innerHTML =
+            '<strong>Could not reach the bot API.</strong> Confirm the bot is running and open this page at <code>http://127.0.0.1:3099/</code> (or the port in the console). If you opened <code>admin.html</code> from disk, set the API URL in the orange box above. Then <strong>sign in</strong> or paste <code>ADMIN_WEB_TOKEN</code>.';
+        }
+        authState.loginEnabled = true;
+        authState.legacyTokenEnabled = true;
+        useLegacyToken = false;
+        $('loginPanel').style.display = '';
+        $('tokenPanel').style.display = '';
+        $('authLegacyLink').style.display = 'none';
+        $('backToLoginRow').style.display = 'none';
+        setStatus(String(e.message || e), 'err');
+      }
+    })();
+  </script>
+</body>
+</html>
