@@ -1,5 +1,10 @@
 export interface IRoleMappings {
     /**
+     * Discord role IDs applied to every synced member (anyone with a service record).
+     * Not keyed by assignment, rank, MOS, or staff shop — use for baseline roles only.
+     */
+    defaultRoles?: string[];
+    /**
      * Maps assignment values (e.g. "Alpha 1") to one or more Discord role IDs
      */
     assignments: Record<string, string | string[]>;

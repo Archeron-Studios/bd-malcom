@@ -29,6 +29,12 @@ export class RoleSyncService {
             this.mappings.sshops,
         ];
 
+        for (const roleId of this.mappings.defaultRoles ?? []) {
+            if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
+                ids.add(roleId);
+            }
+        }
+
         for (const map of allMaps) {
             for (const value of Object.values(map)) {
                 const roleIds = Array.isArray(value) ? value : [value];
@@ -153,6 +159,12 @@ export class RoleSyncService {
                 }
             }
         };
+
+        for (const roleId of this.mappings.defaultRoles ?? []) {
+            if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
+                desiredRoleIds.add(roleId);
+            }
+        }
 
         // assignment-based roles
         addFromMapping(this.mappings.assignments, record.Assignment);
