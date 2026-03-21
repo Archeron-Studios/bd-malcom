@@ -1,4 +1,4 @@
-import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits, Partials, TextChannel } from "discord.js"
+import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits, MessageFlags, Partials, TextChannel } from "discord.js"
 import type { Message, PartialMessage } from "discord.js";
 import type ICustomClient from "../interfaces/iCustomClient.js";
 import type { IConfig } from "../interfaces/iConfig.js";
@@ -79,7 +79,7 @@ export default class CustomClient extends Client implements ICustomClient {
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
                         await interaction.reply({
                             content: "You do not have permission to use /forcesync.",
-                            ephemeral: true,
+                            flags: MessageFlags.Ephemeral,
                         });
                         break;
                     }
@@ -107,7 +107,7 @@ export default class CustomClient extends Client implements ICustomClient {
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
                         await interaction.reply({
                             content: "You do not have permission to use /uploadpbo.",
-                            ephemeral: true,
+                            flags: MessageFlags.Ephemeral,
                         });
                         break;
                     }
@@ -117,7 +117,7 @@ export default class CustomClient extends Client implements ICustomClient {
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
                         await interaction.reply({
                             content: "You do not have permission to use /sendpbo.",
-                            ephemeral: true,
+                            flags: MessageFlags.Ephemeral,
                         });
                         break;
                     }
@@ -127,7 +127,7 @@ export default class CustomClient extends Client implements ICustomClient {
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
                         await interaction.reply({
                             content: "You do not have permission to use /mainop.",
-                            ephemeral: true,
+                            flags: MessageFlags.Ephemeral,
                         });
                         break;
                     }
@@ -137,7 +137,7 @@ export default class CustomClient extends Client implements ICustomClient {
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
                         await interaction.reply({
                             content: "You do not have permission to use /funop.",
-                            ephemeral: true,
+                            flags: MessageFlags.Ephemeral,
                         });
                         break;
                     }

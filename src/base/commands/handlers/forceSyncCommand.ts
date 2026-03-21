@@ -1,4 +1,4 @@
-import { ChatInputCommandInteraction, EmbedBuilder, TextChannel } from "discord.js";
+import { ChatInputCommandInteraction, EmbedBuilder, MessageFlags, TextChannel } from "discord.js";
 import { RoleSyncService } from "../../classes/RoleSyncService.js";
 import type { SyncResult } from "../../classes/RoleSyncService.js";
 import type { IRoleMappings } from "../../interfaces/iConfig.js";
@@ -11,7 +11,7 @@ export async function handleForceSync(
     onSyncEnd: () => void,
     processQueuedLeaves: () => Promise<void>
 ): Promise<void> {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const guild = interaction.guild;
     if (!guild) {

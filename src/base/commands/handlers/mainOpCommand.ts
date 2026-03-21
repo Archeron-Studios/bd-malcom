@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChatInputCommandInteraction, EmbedBuilder, ButtonInteraction, Guild, Message, TextChannel } from "discord.js";
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChatInputCommandInteraction, EmbedBuilder, ButtonInteraction, Guild, Message, MessageFlags, TextChannel } from "discord.js";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -510,7 +510,7 @@ export async function handleMainOpSignup(
     const guild = interaction.guild;
 
     if (!guild) {
-        await interaction.reply({ content: "This interaction must be used inside a server.", ephemeral: true });
+        await interaction.reply({ content: "This interaction must be used inside a server.", flags: MessageFlags.Ephemeral });
         return;
     }
 
@@ -523,7 +523,7 @@ export async function handleMainOpSignup(
         if (!dbUser?.bd_servicerecord) {
             await interaction.reply({
                 content: "You must have an active service record to sign up.",
-                ephemeral: true,
+                flags: MessageFlags.Ephemeral,
             });
             return;
         }
@@ -543,7 +543,7 @@ export async function handleMainOpSignup(
             await interaction.message.edit({ components: [lockRow] });
             await interaction.reply({
                 content: "Signups are closed for this main op post.",
-                ephemeral: true,
+                flags: MessageFlags.Ephemeral,
             });
             mainOpSignupExpiryStore.delete(messageId);
             return;
@@ -558,19 +558,19 @@ export async function handleMainOpSignup(
 
         await interaction.reply({
             content: "You are signed up. The roster has been updated.",
-            ephemeral: true,
+            flags: MessageFlags.Ephemeral,
         });
     } catch (err) {
         Logger.logError("MainOpSignup", err);
         await interaction.reply({
             content: "Something went wrong while adding your signup.",
-            ephemeral: true,
+            flags: MessageFlags.Ephemeral,
         });
     }
 }
 
 export async function handleCheckNextMainPost(interaction: ChatInputCommandInteraction): Promise<void> {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     try {
         const nextPostTime = getNextMainOpPostTime();
