@@ -11,8 +11,23 @@ function parseCommaList(value: string | undefined): string[] {
         .filter((id) => id.length > 0);
 }
 
+const ROLE_SYNC_MIN_MINUTES = 5;
+const ROLE_SYNC_MAX_MINUTES = 10_080; // 7 days
+
+function clampRoleAutoSyncIntervalMinutes(n: number): number {
+    if (!Number.isFinite(n)) return 60;
+    const x = Math.floor(n);
+    if (x < ROLE_SYNC_MIN_MINUTES) return ROLE_SYNC_MIN_MINUTES;
+    if (x > ROLE_SYNC_MAX_MINUTES) return ROLE_SYNC_MAX_MINUTES;
+    return x;
+}
+
 function defaultBotSettingsFromEnv(): IBotSettings {
+    const envMin = parseInt(process.env.ROLE_AUTO_SYNC_INTERVAL_MINUTES ?? '', 10);
     return {
+        roleAutoSyncIntervalMinutes: clampRoleAutoSyncIntervalMinutes(
+            Number.isFinite(envMin) ? envMin : 60,
+        ),
         helloChannelId: process.env.HELLO_CHANNEL_ID ?? '489781584350674945',
         pboUploadDir: process.env.PBO_UPLOAD_DIR ?? './temp/pbo_uploads',
         channels: {
@@ -128,7 +143,18 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
     }
     const str = (k: string, obj: Record<string, unknown>): string =>
         typeof obj[k] === 'string' ? (obj[k] as string) : '';
+
+    let roleAutoSyncIntervalMinutes = 60;
+    const ras = raw.roleAutoSyncIntervalMinutes;
+    if (ras !== undefined) {
+        if (typeof ras !== 'number' || !Number.isInteger(ras)) {
+            throw new Error('botSettings.json: roleAutoSyncIntervalMinutes must be an integer (minutes between auto syncs)');
+        }
+        roleAutoSyncIntervalMinutes = clampRoleAutoSyncIntervalMinutes(ras);
+    }
+
     return {
+        roleAutoSyncIntervalMinutes,
         helloChannelId: typeof raw.helloChannelId === 'string' ? raw.helloChannelId : '',
         pboUploadDir: typeof raw.pboUploadDir === 'string' ? raw.pboUploadDir : './temp/pbo_uploads',
         channels: {
@@ -210,6 +236,7 @@ export class ConfigLoader {
             token,
             clientId,
             guildId,
+            roleAutoSyncIntervalMinutes: bot.roleAutoSyncIntervalMinutes,
             helloChannelId: bot.helloChannelId,
             pboUploadDir: bot.pboUploadDir,
             channels: { ...bot.channels },

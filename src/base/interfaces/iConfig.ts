@@ -28,6 +28,11 @@ export interface IRoleMappings {
 
 /** Persisted in `data/botSettings.json` — safe to edit via admin UI (no Discord token). */
 export interface IBotSettings {
+    /**
+     * How often the bot runs automatic role sync (matches service records to Discord roles).
+     * Clamped on load/save (typically 5–10080 minutes).
+     */
+    roleAutoSyncIntervalMinutes: number;
     helloChannelId: string;
     pboUploadDir: string;
     channels: {
@@ -50,6 +55,7 @@ export interface IConfig {
     clientId: string;
     helloChannelId: string;
     guildId: string;
+    roleAutoSyncIntervalMinutes: number;
     roleMappings: IRoleMappings;
     pboUploadDir: string;
     // Channel IDs for different message types

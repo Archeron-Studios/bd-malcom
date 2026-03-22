@@ -20,6 +20,8 @@ export default class CustomClient extends Client implements ICustomClient {
     private memberLeaveQueue: Array<import("discord.js").GuildMember | import("discord.js").PartialGuildMember> = [];
     private mainOpSignupStore: Map<string, Set<string>> = new Map<string, Set<string>>();
     private mainOpScheduleTimeout: NodeJS.Timeout | null = null;
+    private roleSyncInitialTimeout: ReturnType<typeof setTimeout> | null = null;
+    private roleSyncIntervalHandle: ReturnType<typeof setInterval> | null = null;
 
     constructor() {
         super({
@@ -37,6 +39,9 @@ export default class CustomClient extends Client implements ICustomClient {
     /** Sync in-memory config after `data/botSettings.json` is updated (e.g. admin UI save). */
     reloadRuntimeConfig(): void {
         this.config = ConfigLoader.getConfig();
+        if (this.isReady()) {
+            this.scheduleRoleSync();
+        }
     }
 
     Init(): void {
@@ -44,7 +49,7 @@ export default class CustomClient extends Client implements ICustomClient {
         Logger.initialize();
         Logger.logEvent('Bot', 'Initializing bot...');
 
-        this.on("ready", async () => {
+        this.on("clientReady", async () => {
             console.log("Logged in");
             Logger.logEvent('Bot', `Logged in as ${this.user?.tag}`, { userId: this.user?.id });
             
@@ -53,7 +58,7 @@ export default class CustomClient extends Client implements ICustomClient {
             console.log("[Bot] Bot is now ready and listening for events...");
 
             // Run initialization asynchronously (don't await here)
-            // This allows the ready event to complete and Discord to start sending events
+            // This allows the clientReady handler to return while long work continues
             this.runInitialization().catch(err => {
                 console.error("[Bot] Error during initialization:", err);
                 Logger.logError('Initialization', err);
@@ -480,27 +485,40 @@ export default class CustomClient extends Client implements ICustomClient {
         await this.sendHelloWorld(helloChannel);
         
         console.log("[Bot] Initialization complete!");
-        console.log("[Bot] Setting up automatic role sync (every 60 minutes)...");
-        
-        // Schedule automatic sync every 60 minutes
+        const everyMin = this.config.roleAutoSyncIntervalMinutes;
+        console.log(`[Bot] Setting up automatic role sync (every ${everyMin} minutes)...`);
+
         this.scheduleRoleSync();
         this.scheduleMainOpPosts();
     }
 
+    private clearRoleSyncTimers(): void {
+        if (this.roleSyncInitialTimeout !== null) {
+            clearTimeout(this.roleSyncInitialTimeout);
+            this.roleSyncInitialTimeout = null;
+        }
+        if (this.roleSyncIntervalHandle !== null) {
+            clearInterval(this.roleSyncIntervalHandle);
+            this.roleSyncIntervalHandle = null;
+        }
+    }
+
     private scheduleRoleSync(): void {
-        // Run sync immediately on startup
-        setTimeout(async () => {
+        this.clearRoleSyncTimers();
+
+        const intervalMs = this.config.roleAutoSyncIntervalMinutes * 60 * 1000;
+
+        this.roleSyncInitialTimeout = setTimeout(async () => {
             console.log("[AutoSync] Running initial role sync...");
             await this.runScheduledSync();
-        }, 5000); // 5 second delay after startup
+        }, 5000);
 
-        // Then run every 60 minutes
-        setInterval(async () => {
+        this.roleSyncIntervalHandle = setInterval(async () => {
             console.log("[AutoSync] Running scheduled role sync...");
             await this.runScheduledSync();
-        }, 60 * 60 * 1000); // 60 minutes in milliseconds
+        }, intervalMs);
 
-        console.log("[Bot] Automatic role sync scheduled (every 60 minutes)");
+        console.log(`[Bot] Automatic role sync scheduled (every ${this.config.roleAutoSyncIntervalMinutes} minutes)`);
     }
 
     private async runScheduledSync(): Promise<void> {
