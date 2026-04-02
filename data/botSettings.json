@@ -1,30 +1,32 @@
 {
   "roleAutoSyncIntervalMinutes": 5,
-  "helloChannelId": "489781584350674945",
+  "helloChannelId": "1066559609113944124",
   "pboUploadDir": "D:\\SteamLibrary\\steamapps\\common\\Arma 3\\MPMissions",
   "channels": {
-    "s1": "489781584350674945",
-    "s2": "489781584350674945",
-    "s3": "489781584350674945",
-    "s4": "489781584350674945",
-    "s5": "489781584350674945",
-    "mainop": "489781584350674945",
-    "logs": "1479039234961575946"
+    "s1": "1066559609113944124",
+    "s2": "1066559671722311740",
+    "s3": "1066559756820566058",
+    "s4": "1066560144982409246",
+    "s5": "1315056943131398154",
+    "mainop": "1090715147754029077",
+    "logs": "1090715147754029077"
   },
   "permissions": {
     "mainOpAdminRoleIds": [
-      "1087371413821870232",
-      "234567890123456789"
+      "1066413935525363733",
+      "1064692611878764644"
     ],
     "zeusRequiredRoleIds": [
-      "1087371413821870232",
-      "456789012345678901"
+      "1066413935525363733",
+      "1337980599541039164",
+      "1141870482392633454",
+      "1280939947733418085"
     ]
   },
   "features": {
     "operationCommandsEnabled": true,
     "roleSyncEnabled": true,
-    "autoRoleSyncEnabled": false,
-    "scheduledMainOpPostsEnabled": true
+    "autoRoleSyncEnabled": true,
+    "scheduledMainOpPostsEnabled": false
   }
 }

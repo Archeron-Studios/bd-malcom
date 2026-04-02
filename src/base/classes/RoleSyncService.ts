@@ -9,11 +9,36 @@ export interface MemberSyncResult {
     rolesRemoved: string[];
 }
 
+/** Service record had a Discord ID but the user is not in the guild member cache. */
+export interface SkippedMemberInfo {
+    discordUserId: string;
+    rank: string | null;
+    siteName: string | null;
+}
+
 export interface SyncResult {
     synced: number;
     skipped: number;
     errors: number;
     memberResults: MemberSyncResult[];
+    skippedMembers: SkippedMemberInfo[];
+}
+
+const SKIPPED_EMBED_CHUNK = 12;
+
+/** Lines like: `Corporal · John Doe (<@123>)` — chunk for Discord embed description limits. */
+export function chunkSkippedMemberEmbedDescriptions(skipped: SkippedMemberInfo[]): string[] {
+    if (skipped.length === 0) return [];
+    const lines = skipped.map((s) => {
+        const rank = s.rank?.trim() || "—";
+        const name = s.siteName?.trim() || "—";
+        return `${rank} · ${name} (<@${s.discordUserId}>)`;
+    });
+    const chunks: string[] = [];
+    for (let i = 0; i < lines.length; i += SKIPPED_EMBED_CHUNK) {
+        chunks.push(lines.slice(i, i + SKIPPED_EMBED_CHUNK).join("\n"));
+    }
+    return chunks;
 }
 
 export class RoleSyncService {
@@ -75,6 +100,7 @@ export class RoleSyncService {
                 User: {
                     select: {
                         role: true,
+                        name: true,
                     },
                 },
             },
@@ -85,6 +111,7 @@ export class RoleSyncService {
         let skipped = 0;
         let errors = 0;
         const memberResults: MemberSyncResult[] = [];
+        const skippedMembers: SkippedMemberInfo[] = [];
 
         // Process in batches to avoid rate limits but still be fast
         const BATCH_SIZE = 25;
@@ -99,7 +126,18 @@ export class RoleSyncService {
                     // Use cache instead of fetching (much faster!)
                     const member = this.guild.members.cache.get(discordUserId);
                     if (!member) {
-                        return { type: 'skipped' as const };
+                        const siteName = record.User?.name ?? null;
+                        console.log(
+                            `[RoleSync] Skipped (not in guild): Rank=${record.Rank ?? "—"} siteName=${siteName ?? "—"} discordId=${discordUserId}`,
+                        );
+                        return {
+                            type: 'skipped' as const,
+                            info: {
+                                discordUserId,
+                                rank: record.Rank,
+                                siteName,
+                            } satisfies SkippedMemberInfo,
+                        };
                     }
 
                     const result = await this.syncMemberRoles(member, record);
@@ -126,6 +164,7 @@ export class RoleSyncService {
                     }
                 } else if (result.type === 'skipped') {
                     skipped++;
+                    skippedMembers.push(result.info);
                 } else if (result.type === 'error') {
                     errors++;
                 }
@@ -133,7 +172,7 @@ export class RoleSyncService {
         }
 
         console.log(`[RoleSync] Processed ${serviceRecords.length} records in batches of ${BATCH_SIZE}`);
-        return { synced, skipped, errors, memberResults };
+        return { synced, skipped, errors, memberResults, skippedMembers };
     }
 
     //check what roles they SHOULD have then gib
@@ -144,7 +183,7 @@ export class RoleSyncService {
             Rank: string | null;
             MOS: string | null;
             trainedMOS: string[];
-            User: { role: string[] };
+            User: { role: string[]; name: string | null };
         },
     ): Promise<MemberSyncResult> {
         const desiredRoleIds = new Set<string>();

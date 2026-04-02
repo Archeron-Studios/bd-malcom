@@ -1,5 +1,5 @@
 import { ChatInputCommandInteraction, EmbedBuilder, MessageFlags, TextChannel } from "discord.js";
-import { RoleSyncService } from "../../classes/RoleSyncService.js";
+import { chunkSkippedMemberEmbedDescriptions, RoleSyncService } from "../../classes/RoleSyncService.js";
 import type { SyncResult } from "../../classes/RoleSyncService.js";
 import type { IRoleMappings } from "../../interfaces/iConfig.js";
 
@@ -83,6 +83,22 @@ async function postSyncReport(channel: TextChannel, result: SyncResult): Promise
         .setTimestamp();
 
     await channel.send({ embeds: [summaryEmbed] });
+
+    const skippedChunks = chunkSkippedMemberEmbedDescriptions(result.skippedMembers ?? []);
+    for (let i = 0; i < skippedChunks.length; i++) {
+        const chunkText = skippedChunks[i] ?? "";
+        const title =
+            skippedChunks.length === 1
+                ? "Skipped (not in guild)"
+                : `Skipped (not in guild) — part ${i + 1}/${skippedChunks.length}`;
+        const skippedEmbed = new EmbedBuilder()
+            .setTitle(title)
+            .setDescription(chunkText)
+            .setColor(0x95a5a6)
+            .setFooter({ text: "Rank · site name · Discord mention" })
+            .setTimestamp();
+        await channel.send({ embeds: [skippedEmbed] });
+    }
 
     const membersWithChanges = result.memberResults.filter(
         (m) => m.rolesAdded.length > 0 || m.rolesRemoved.length > 0

@@ -4,6 +4,7 @@ import type ICustomClient from "../interfaces/iCustomClient.js";
 import type { IConfig } from "../interfaces/iConfig.js";
 import { ConfigLoader } from "./ConfigLoader.js";
 import { RoleSyncService } from "./RoleSyncService.js";
+import { chunkSkippedMemberEmbedDescriptions } from "./RoleSyncService.js";
 import type { SyncResult } from "./RoleSyncService.js";
 import { registerCommands } from "../commands/registerCommands.js";
 import { handleUploadPbo, handleSendPbo } from "../commands/handlers/uploadPboCommand.js";
@@ -763,6 +764,22 @@ export default class CustomClient extends Client implements ICustomClient {
             .setTimestamp();
 
         await channel.send({ embeds: [summaryEmbed] });
+
+        const skippedChunks = chunkSkippedMemberEmbedDescriptions(result.skippedMembers ?? []);
+        for (let i = 0; i < skippedChunks.length; i++) {
+            const chunkText = skippedChunks[i] ?? "";
+            const title =
+                skippedChunks.length === 1
+                    ? "Skipped (not in guild)"
+                    : `Skipped (not in guild) — part ${i + 1}/${skippedChunks.length}`;
+            const skippedEmbed = new EmbedBuilder()
+                .setTitle(title)
+                .setDescription(chunkText)
+                .setColor(0x95a5a6)
+                .setFooter({ text: "Rank · site name · Discord mention" })
+                .setTimestamp();
+            await channel.send({ embeds: [skippedEmbed] });
+        }
 
         const membersWithChanges = result.memberResults.filter(
             (m) => m.rolesAdded.length > 0 || m.rolesRemoved.length > 0
