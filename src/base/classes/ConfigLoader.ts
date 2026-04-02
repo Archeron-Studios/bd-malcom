@@ -43,6 +43,12 @@ function defaultBotSettingsFromEnv(): IBotSettings {
             mainOpAdminRoleIds: parseCommaList(process.env.MAINOP_ADMIN_ROLE_IDS),
             zeusRequiredRoleIds: parseCommaList(process.env.ZEUS_REQUIRED_ROLE_IDS),
         },
+        features: {
+            operationCommandsEnabled: true,
+            roleSyncEnabled: true,
+            autoRoleSyncEnabled: true,
+            scheduledMainOpPostsEnabled: true,
+        },
     };
 }
 
@@ -141,6 +147,15 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
     if (!Array.isArray(zeus) || !zeus.every((id) => typeof id === 'string')) {
         throw new Error('botSettings.json: permissions.zeusRequiredRoleIds must be an array of strings');
     }
+    const featureRecord = isRecord(raw.features) ? raw.features : {};
+    const featureFlag = (key: string, fallback: boolean): boolean => {
+        const v = featureRecord[key];
+        if (v === undefined) return fallback;
+        if (typeof v !== 'boolean') {
+            throw new Error(`botSettings.json: features.${key} must be a boolean`);
+        }
+        return v;
+    };
     const str = (k: string, obj: Record<string, unknown>): string =>
         typeof obj[k] === 'string' ? (obj[k] as string) : '';
 
@@ -169,6 +184,12 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
         permissions: {
             mainOpAdminRoleIds: mainOp.map((id) => id.trim()).filter((id) => id.length > 0),
             zeusRequiredRoleIds: zeus.map((id) => id.trim()).filter((id) => id.length > 0),
+        },
+        features: {
+            operationCommandsEnabled: featureFlag('operationCommandsEnabled', true),
+            roleSyncEnabled: featureFlag('roleSyncEnabled', true),
+            autoRoleSyncEnabled: featureFlag('autoRoleSyncEnabled', true),
+            scheduledMainOpPostsEnabled: featureFlag('scheduledMainOpPostsEnabled', true),
         },
     };
 }
@@ -243,6 +264,12 @@ export class ConfigLoader {
             permissions: {
                 mainOpAdminRoleIds: [...bot.permissions.mainOpAdminRoleIds],
                 zeusRequiredRoleIds: [...bot.permissions.zeusRequiredRoleIds],
+            },
+            features: {
+                operationCommandsEnabled: bot.features.operationCommandsEnabled,
+                roleSyncEnabled: bot.features.roleSyncEnabled,
+                autoRoleSyncEnabled: bot.features.autoRoleSyncEnabled,
+                scheduledMainOpPostsEnabled: bot.features.scheduledMainOpPostsEnabled,
             },
             roleMappings: this.loadRoleMappings(),
         };

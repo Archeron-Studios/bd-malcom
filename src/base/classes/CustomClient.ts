@@ -41,6 +41,9 @@ export default class CustomClient extends Client implements ICustomClient {
         this.config = ConfigLoader.getConfig();
         if (this.isReady()) {
             this.scheduleRoleSync();
+            this.scheduleMainOpPosts();
+            registerCommands(this.config.token, this.config.clientId, this.config.guildId, this.config)
+                .catch((err) => console.error("[Commands] Failed to re-register commands after config reload:", err));
         }
     }
 
@@ -86,6 +89,13 @@ export default class CustomClient extends Client implements ICustomClient {
                     await handleGetRoleId(interaction);
                     break;
                 case "forcesync":
+                    if (!this.config.features.roleSyncEnabled) {
+                        await interaction.reply({
+                            content: "Role sync is currently disabled in bot settings.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
                         await interaction.reply({
                             content: "You do not have permission to use /forcesync.",
@@ -134,6 +144,13 @@ export default class CustomClient extends Client implements ICustomClient {
                     await handleSendPbo(interaction);
                     break;
                 case "mainop":
+                    if (!this.config.features.operationCommandsEnabled) {
+                        await interaction.reply({
+                            content: "Operation commands are currently disabled in bot settings.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
                         await interaction.reply({
                             content: "You do not have permission to use /mainop.",
@@ -144,6 +161,13 @@ export default class CustomClient extends Client implements ICustomClient {
                     await handleMainOp(interaction, this.mainOpSignupStore);
                     break;
                 case "funop":
+                    if (!this.config.features.operationCommandsEnabled) {
+                        await interaction.reply({
+                            content: "Operation commands are currently disabled in bot settings.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
                         await interaction.reply({
                             content: "You do not have permission to use /funop.",
@@ -154,6 +178,13 @@ export default class CustomClient extends Client implements ICustomClient {
                     await handleFunOp(interaction, this.mainOpSignupStore);
                     break;
                 case "checknextmainpost":
+                    if (!this.config.features.operationCommandsEnabled) {
+                        await interaction.reply({
+                            content: "Operation commands are currently disabled in bot settings.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
                     await handleCheckNextMainPost(interaction);
                     break;
             }
@@ -479,7 +510,7 @@ export default class CustomClient extends Client implements ICustomClient {
         console.log("[Bot] Starting initialization...");
 
         // register commands
-        await registerCommands(this.config.token, this.config.clientId, this.config.guildId);
+        await registerCommands(this.config.token, this.config.clientId, this.config.guildId, this.config);
 
         const helloChannel = await this.getHelloChannel();
         await this.sendHelloWorld(helloChannel);
@@ -505,6 +536,14 @@ export default class CustomClient extends Client implements ICustomClient {
 
     private scheduleRoleSync(): void {
         this.clearRoleSyncTimers();
+        if (!this.config.features.roleSyncEnabled) {
+            console.log("[Bot] Role sync feature disabled. Skipping role sync scheduling.");
+            return;
+        }
+        if (!this.config.features.autoRoleSyncEnabled) {
+            console.log("[Bot] Automatic role sync disabled. Manual /forcesync is still available.");
+            return;
+        }
 
         const intervalMs = this.config.roleAutoSyncIntervalMinutes * 60 * 1000;
 
@@ -522,6 +561,9 @@ export default class CustomClient extends Client implements ICustomClient {
     }
 
     private async runScheduledSync(): Promise<void> {
+        if (!this.config.features.roleSyncEnabled || !this.config.features.autoRoleSyncEnabled) {
+            return;
+        }
         try {
             this.isSyncing = true;
             console.log("[AutoSync] isSyncing flag set to TRUE");
@@ -619,6 +661,14 @@ export default class CustomClient extends Client implements ICustomClient {
     }
 
     private scheduleMainOpPosts(): void {
+        if (this.mainOpScheduleTimeout) {
+            clearTimeout(this.mainOpScheduleTimeout);
+            this.mainOpScheduleTimeout = null;
+        }
+        if (!this.config.features.operationCommandsEnabled || !this.config.features.scheduledMainOpPostsEnabled) {
+            console.log("[MainOpScheduler] Scheduled main op posts are disabled in bot settings.");
+            return;
+        }
         const mainOpChannelId = this.config.channels.mainop;
         if (!mainOpChannelId) {
             console.log("[MainOpScheduler] CHANNEL_MAINOP not set. Skipping scheduled main op posts.");

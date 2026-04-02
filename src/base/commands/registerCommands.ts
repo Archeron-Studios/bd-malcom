@@ -1,57 +1,72 @@
 import { REST, Routes, SlashCommandBuilder } from "discord.js";
+import type { IConfig } from "../interfaces/iConfig.js";
 
 // NEW SLASH CMDS HERE - gets it registered, the cmd then goes to CustomClient.ts
 
-const commands = [
-    new SlashCommandBuilder()
-        .setName("getroleid")
-        .setDescription("Generates a CSV of all server roles with their IDs"),
-    new SlashCommandBuilder()
-        .setName("forcesync")
-        .setDescription("Forces a role sync from the database for all members"),
-    new SlashCommandBuilder()
-        .setName("uploadpbo")
-        .setDescription("Get instructions to upload a PBO file"),
-    new SlashCommandBuilder()
-        .setName("sendpbo")
-        .setDescription("Upload a PBO file to the server")
-        .addAttachmentOption(option =>
-            option
-                .setName("file")
-                .setDescription("The .pbo file to upload")
-                .setRequired(true)
-        ),
-    new SlashCommandBuilder()
-        .setName("mainop")
-        .setDescription("Create a main operation signup embed"),
-    new SlashCommandBuilder()
-        .setName("funop")
-        .setDescription("Create a fun operation signup embed")
-        .addStringOption(option =>
-            option
-                .setName("title")
-                .setDescription("Title for the fun op")
-                .setRequired(true)
-        )
-        .addStringOption(option =>
-            option
-                .setName("description")
-                .setDescription("Description for the fun op")
-                .setRequired(true)
-        )
-        .addStringOption(option =>
-            option
-                .setName("time_est")
-                .setDescription("Fun op time in EST (example: Saturday 7:30 PM EST)")
-                .setRequired(true)
-        ),
-    new SlashCommandBuilder()
-        .setName("checknextmainpost")
-        .setDescription("Show timestamp for the next scheduled main op post"),
-];
+type JsonCommand = { toJSON: () => unknown };
 
-export async function registerCommands(token: string, clientId: string, guildId: string): Promise<void> {
+function buildCommands(config: IConfig): JsonCommand[] {
+    const commands: JsonCommand[] = [
+        new SlashCommandBuilder()
+            .setName("getroleid")
+            .setDescription("Generates a CSV of all server roles with their IDs"),
+        new SlashCommandBuilder()
+            .setName("forcesync")
+            .setDescription("Forces a role sync from the database for all members"),
+        new SlashCommandBuilder()
+            .setName("uploadpbo")
+            .setDescription("Get instructions to upload a PBO file"),
+        new SlashCommandBuilder()
+            .setName("sendpbo")
+            .setDescription("Upload a PBO file to the server")
+            .addAttachmentOption(option =>
+                option
+                    .setName("file")
+                    .setDescription("The .pbo file to upload")
+                    .setRequired(true)
+            ),
+    ];
+
+    if (!config.features.operationCommandsEnabled) {
+        return commands;
+    }
+
+    commands.push(
+        new SlashCommandBuilder()
+            .setName("mainop")
+            .setDescription("Create a main operation signup embed"),
+        new SlashCommandBuilder()
+            .setName("funop")
+            .setDescription("Create a fun operation signup embed")
+            .addStringOption(option =>
+                option
+                    .setName("title")
+                    .setDescription("Title for the fun op")
+                    .setRequired(true)
+            )
+            .addStringOption(option =>
+                option
+                    .setName("description")
+                    .setDescription("Description for the fun op")
+                    .setRequired(true)
+            )
+            .addStringOption(option =>
+                option
+                    .setName("time_est")
+                    .setDescription("Fun op time in EST (example: Saturday 7:30 PM EST)")
+                    .setRequired(true)
+            ),
+        new SlashCommandBuilder()
+            .setName("checknextmainpost")
+            .setDescription("Show timestamp for the next scheduled main op post"),
+    );
+
+    return commands;
+}
+
+export async function registerCommands(token: string, clientId: string, guildId: string, config: IConfig): Promise<void> {
     const rest = new REST({ version: "10" }).setToken(token);
+    const commands = buildCommands(config);
 
     try {
         console.log("[Commands] Registering slash commands...");

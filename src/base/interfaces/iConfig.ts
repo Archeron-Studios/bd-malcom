@@ -48,6 +48,12 @@ export interface IBotSettings {
         mainOpAdminRoleIds: string[];
         zeusRequiredRoleIds: string[];
     };
+    features: {
+        operationCommandsEnabled: boolean;
+        roleSyncEnabled: boolean;
+        autoRoleSyncEnabled: boolean;
+        scheduledMainOpPostsEnabled: boolean;
+    };
 }
 
 export interface IConfig {
@@ -71,5 +77,11 @@ export interface IConfig {
     permissions: {
         mainOpAdminRoleIds: string[];
         zeusRequiredRoleIds: string[];
+    };
+    features: {
+        operationCommandsEnabled: boolean;
+        roleSyncEnabled: boolean;
+        autoRoleSyncEnabled: boolean;
+        scheduledMainOpPostsEnabled: boolean;
     };
 }

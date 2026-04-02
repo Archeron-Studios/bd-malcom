@@ -239,6 +239,22 @@
     }
     .token-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; margin-top: 0.45rem; }
     .auth-panel { border: 1px solid var(--border); }
+    .auth-user {
+      display: none;
+      align-items: center;
+      gap: 0.6rem;
+      margin-top: 0.25rem;
+    }
+    .auth-user.visible { display: flex; }
+    .auth-avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      object-fit: cover;
+      background: #1b1c1f;
+      border: 1px solid var(--border);
+    }
+    .auth-name { font-size: 0.85rem; color: var(--text); }
     #authHint {
       font-size: 0.8rem;
       color: var(--muted);
@@ -255,7 +271,7 @@
     <h1>Malcom admin</h1>
     <p class="sub">Runtime settings, logs, and status. Secrets stay in <code>.env</code>. Open this page from the bot (<code>http://127.0.0.1:3099/</code> by default), not by double‑clicking <code>admin.html</code>.</p>
 
-    <p id="authHint"><strong>Sign in below</strong> (username / password from <code>ADMIN_WEB_USER</code> and <code>ADMIN_WEB_PASSWORD</code>), or use the static token field if you only use <code>ADMIN_WEB_TOKEN</code>. Scroll up if you do not see the fields.</p>
+    <p id="authHint"><strong>Sign in with Discord</strong> to access the admin portal. Legacy username/password and static token are still available if configured.</p>
 
     <div id="fileOriginBanner" class="banner-file" style="display: none;">
       <strong>You opened this file from disk (<code>file://</code>).</strong> Browsers block API calls to your bot unless you set its URL below (same as in the startup log, e.g. <code>http://127.0.0.1:3099</code>). Prefer opening the admin page from that URL instead.
@@ -268,22 +284,12 @@
 
     <div id="loginPanel" class="token-bar auth-panel">
       <label>Admin sign-in</label>
-      <p class="hint" style="margin-top: 0.25rem;">
-        This is <strong>not</strong> your Discord bot token (<code>BD_DISCORD_TOKEN</code>). Use the username and password you set in <code>.env</code> as <code>ADMIN_WEB_USER</code> and <code>ADMIN_WEB_PASSWORD</code>.
-      </p>
-      <div class="row cols-2">
-        <div>
-          <label for="loginUser">Username</label>
-          <input type="text" id="loginUser" class="token-input" spellcheck="false" autocapitalize="off" autocomplete="username" />
-        </div>
-        <div>
-          <label for="loginPass">Password</label>
-          <input type="password" id="loginPass" class="token-input" autocomplete="current-password" />
-        </div>
+      <div id="authUser" class="auth-user">
+        <img id="authAvatar" class="auth-avatar" alt="Discord user avatar" />
+        <div id="authName" class="auth-name"></div>
       </div>
       <div class="token-actions">
-        <button type="button" class="primary" id="btnSignIn">Sign in</button>
-        <button type="button" class="secondary" id="btnSignOut">Sign out</button>
+        <button type="button" class="primary" id="btnDiscordSignIn">Sign in with Discord</button>
       </div>
       <p id="authLegacyLink" class="hint" style="display: none;">
         <button type="button" class="secondary" id="btnToggleLegacy">Use static <code>ADMIN_WEB_TOKEN</code> instead</button>
@@ -376,6 +382,18 @@
               <label for="zeusRequiredRoleIds">Zeus / PBO (comma or newline)</label>
               <textarea id="zeusRequiredRoleIds"></textarea>
             </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="adv" open>
+        <summary>Feature toggles</summary>
+        <div class="inner">
+          <div class="row cols-2">
+            <label class="chk"><input type="checkbox" id="feature_operationCommandsEnabled" /> Enable operation commands (`/mainop`, `/funop`, `/checknextmainpost`)</label>
+            <label class="chk"><input type="checkbox" id="feature_scheduledMainOpPostsEnabled" /> Enable scheduled main op posts</label>
+            <label class="chk"><input type="checkbox" id="feature_roleSyncEnabled" /> Enable role sync system (`/forcesync` + auto sync)</label>
+            <label class="chk"><input type="checkbox" id="feature_autoRoleSyncEnabled" /> Enable automatic role sync timer</label>
           </div>
         </div>
       </details>
@@ -477,12 +495,13 @@
     const TOKEN_KEY = 'malcom_admin_token';
     const SESSION_KEY = 'malcom_admin_session';
     const API_BASE_KEY = 'malcom_api_base';
-    const LOGIN_USER_KEY = 'malcom_admin_saved_username';
 
     const authState = {
       loginEnabled: false,
       legacyTokenEnabled: false,
+      discordOauthEnabled: false,
     };
+    let authSessionUser = null;
     let useLegacyToken = false;
 
     function getApiBase() {
@@ -495,6 +514,15 @@
 
     function apiUrl(path) {
       return getApiBase() + path;
+    }
+
+    function getReturnToUrl() {
+      if (IS_FILE) return '/';
+      const u = new URL(window.location.href);
+      u.searchParams.delete('sessionToken');
+      u.searchParams.delete('auth');
+      u.hash = '';
+      return u.pathname + u.search;
     }
 
     function setStatus(msg, kind) {
@@ -568,26 +596,41 @@
       const backToLogin = $('backToLoginRow');
       const hint = $('authHint');
 
-      if (localStorage.getItem(LOGIN_USER_KEY)) {
-        $('loginUser').value = localStorage.getItem(LOGIN_USER_KEY);
-      }
-
       if (!authState.loginEnabled && !authState.legacyTokenEnabled) {
         if (loginPanel) loginPanel.style.display = '';
         if (tokenPanel) tokenPanel.style.display = '';
         if (legacyLink) legacyLink.style.display = 'none';
         if (backToLogin) backToLogin.style.display = 'none';
-        if (hint) hint.innerHTML = '<strong>Could not detect auth mode from server.</strong> Try <strong>Sign in</strong> if you use ADMIN_WEB_USER/PASSWORD, or paste <code>ADMIN_WEB_TOKEN</code> below.';
-        setStatus('Server reported no admin auth — set ADMIN_WEB_USER + ADMIN_WEB_PASSWORD or ADMIN_WEB_TOKEN in .env and restart the bot.', 'err');
+        if (hint) hint.innerHTML = '<strong>Could not detect auth mode from server.</strong> Configure Discord OAuth, ADMIN_WEB_USER/PASSWORD, or ADMIN_WEB_TOKEN.';
+        setStatus('Server reported no admin auth — configure Discord OAuth, ADMIN_WEB_USER + ADMIN_WEB_PASSWORD, or ADMIN_WEB_TOKEN in .env and restart.', 'err');
         return;
       }
 
       if (hint) {
-        hint.innerHTML =
-          '<strong>Sign in below</strong> (username / password from <code>ADMIN_WEB_USER</code> and <code>ADMIN_WEB_PASSWORD</code>), or use the static token field if you only use <code>ADMIN_WEB_TOKEN</code>.';
+        hint.innerHTML = '<strong>Sign in with Discord</strong> (preferred). Legacy username/password and static token are optional fallbacks.';
       }
 
-      if (authState.loginEnabled) {
+      const userWrap = $('authUser');
+      const nameEl = $('authName');
+      const avatarEl = $('authAvatar');
+      const oauthBtn = $('btnDiscordSignIn');
+      const isLoggedIn = !!sessionStorage.getItem(SESSION_KEY);
+      if (authSessionUser && isLoggedIn) {
+        if (nameEl) nameEl.textContent = authSessionUser.tag || authSessionUser.id || 'Signed in';
+        if (avatarEl) {
+          avatarEl.src = authSessionUser.avatarUrl || '';
+          avatarEl.style.visibility = authSessionUser.avatarUrl ? 'visible' : 'hidden';
+        }
+        if (userWrap) userWrap.classList.add('visible');
+        if (oauthBtn) oauthBtn.textContent = 'Sign out';
+      } else {
+        if (nameEl) nameEl.textContent = '';
+        if (avatarEl) avatarEl.src = '';
+        if (userWrap) userWrap.classList.remove('visible');
+        if (oauthBtn) oauthBtn.textContent = 'Sign in with Discord';
+      }
+
+      if (authState.discordOauthEnabled || authState.loginEnabled) {
         if (loginPanel) loginPanel.style.display = '';
         if (legacyLink) legacyLink.style.display = authState.legacyTokenEnabled ? '' : 'none';
       } else {
@@ -612,48 +655,44 @@
     $('btnBackToLogin').addEventListener('click', () => {
       useLegacyToken = false;
       sessionStorage.removeItem(SESSION_KEY);
+      authSessionUser = null;
       applyAuthUi();
       setStatus('Use username and password sign-in.', 'ok');
     });
 
-    $('btnSignIn').addEventListener('click', async () => {
-      setStatus('Signing in…');
-      try {
-        const r = await fetch(apiUrl('/api/login'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            username: $('loginUser').value.trim(),
-            password: $('loginPass').value,
-          }),
-        });
-        const text = await r.text();
-        let body;
-        try { body = text ? JSON.parse(text) : null; } catch { body = { error: text }; }
-        if (!r.ok) throw new Error((body && body.error) || text || r.statusText);
-        sessionStorage.setItem(SESSION_KEY, body.sessionToken);
-        localStorage.setItem(LOGIN_USER_KEY, $('loginUser').value.trim());
-        $('loginPass').value = '';
-        setStatus('Signed in.', 'ok');
-        await refreshStatus();
-      } catch (e) {
-        setStatus(e.message, 'err');
+    $('btnDiscordSignIn').addEventListener('click', async () => {
+      if (sessionStorage.getItem(SESSION_KEY)) {
+        try {
+          const tok = sessionStorage.getItem(SESSION_KEY);
+          if (tok) {
+            await fetch(apiUrl('/api/logout'), {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + tok },
+            });
+          }
+        } catch (_) { /* ignore */ }
+        sessionStorage.removeItem(SESSION_KEY);
+        authSessionUser = null;
+        applyAuthUi();
+        setStatus('Signed out.', 'ok');
+        return;
       }
+      const returnTo = encodeURIComponent(getReturnToUrl());
+      window.location.href = apiUrl('/api/auth/discord/start?returnTo=' + returnTo);
     });
 
-    $('btnSignOut').addEventListener('click', async () => {
+    async function refreshAuthSessionUser() {
+      if (!sessionStorage.getItem(SESSION_KEY)) {
+        authSessionUser = null;
+        return;
+      }
       try {
-        const tok = sessionStorage.getItem(SESSION_KEY);
-        if (tok) {
-          await fetch(apiUrl('/api/logout'), {
-            method: 'POST',
-            headers: { Authorization: 'Bearer ' + tok },
-          });
-        }
-      } catch (_) { /* ignore */ }
-      sessionStorage.removeItem(SESSION_KEY);
-      setStatus('Signed out.', 'ok');
-    });
+        const sess = await api('/api/auth/session');
+        authSessionUser = sess && sess.user ? sess.user : null;
+      } catch (_) {
+        authSessionUser = null;
+      }
+    }
 
     async function fetchAuthConfig() {
       const r = await fetch(apiUrl('/api/auth/method'));
@@ -663,10 +702,11 @@
       if (!r.ok) throw new Error(body.error || text);
       authState.loginEnabled = !!body.loginEnabled;
       authState.legacyTokenEnabled = !!body.legacyTokenEnabled;
+      authState.discordOauthEnabled = !!body.discordOauthEnabled;
       if (authState.loginEnabled && !authState.legacyTokenEnabled) {
         useLegacyToken = false;
       }
-      if (!authState.loginEnabled && authState.legacyTokenEnabled) {
+      if (!authState.loginEnabled && authState.legacyTokenEnabled && !authState.discordOauthEnabled) {
         useLegacyToken = true;
       }
     }
@@ -799,6 +839,11 @@
           ),
         );
       }
+      const features = data.features || {};
+      $('feature_operationCommandsEnabled').checked = features.operationCommandsEnabled !== false;
+      $('feature_scheduledMainOpPostsEnabled').checked = features.scheduledMainOpPostsEnabled !== false;
+      $('feature_roleSyncEnabled').checked = features.roleSyncEnabled !== false;
+      $('feature_autoRoleSyncEnabled').checked = features.autoRoleSyncEnabled !== false;
     }
 
     function readForm() {
@@ -820,6 +865,12 @@
         permissions: {
           mainOpAdminRoleIds: parseIdList($('mainOpAdminRoleIds').value),
           zeusRequiredRoleIds: parseIdList($('zeusRequiredRoleIds').value),
+        },
+        features: {
+          operationCommandsEnabled: $('feature_operationCommandsEnabled').checked,
+          roleSyncEnabled: $('feature_roleSyncEnabled').checked,
+          autoRoleSyncEnabled: $('feature_autoRoleSyncEnabled').checked,
+          scheduledMainOpPostsEnabled: $('feature_scheduledMainOpPostsEnabled').checked,
         },
       };
     }
@@ -1328,9 +1379,24 @@
 
     (async function init() {
       try {
+        const current = new URL(window.location.href);
+        const sessionTokenFromQuery = current.searchParams.get('sessionToken');
+        const authResult = current.searchParams.get('auth');
+        if (sessionTokenFromQuery) {
+          sessionStorage.setItem(SESSION_KEY, sessionTokenFromQuery);
+          current.searchParams.delete('sessionToken');
+          current.searchParams.delete('auth');
+          window.history.replaceState({}, document.title, current.pathname + current.search + current.hash);
+          setStatus('Signed in with Discord.', 'ok');
+        } else if (authResult === 'ok') {
+          current.searchParams.delete('auth');
+          window.history.replaceState({}, document.title, current.pathname + current.search + current.hash);
+        }
+
         await fetchAuthConfig();
+        await refreshAuthSessionUser();
         applyAuthUi();
-        if (authState.loginEnabled && sessionStorage.getItem(SESSION_KEY)) {
+        if ((authState.loginEnabled || authState.discordOauthEnabled) && sessionStorage.getItem(SESSION_KEY)) {
           await refreshStatus().catch((e) => setStatus(e.message, 'err'));
         } else if (!authState.loginEnabled && authState.legacyTokenEnabled && $('adminWebToken').value.trim()) {
           await refreshStatus().catch((e) => setStatus(e.message, 'err'));

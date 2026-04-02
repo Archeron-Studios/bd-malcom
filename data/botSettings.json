@@ -13,12 +13,18 @@
   },
   "permissions": {
     "mainOpAdminRoleIds": [
-      "123456789012345678",
+      "1087371413821870232",
       "234567890123456789"
     ],
     "zeusRequiredRoleIds": [
-      "345678901234567890",
+      "1087371413821870232",
       "456789012345678901"
     ]
+  },
+  "features": {
+    "operationCommandsEnabled": true,
+    "roleSyncEnabled": true,
+    "autoRoleSyncEnabled": false,
+    "scheduledMainOpPostsEnabled": true
   }
 }

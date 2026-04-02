@@ -9,10 +9,18 @@ import type { IBotSettings } from '../base/interfaces/iConfig.js';
 
 const MAX_BODY = 64_000;
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 function getLegacyBearerToken(): string | undefined {
     const t = process.env.ADMIN_WEB_TOKEN;
     return t && t.length > 0 ? t : undefined;
+}
+
+function parseCommaList(value: string | undefined): string[] {
+    return (value ?? '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter((x) => x.length > 0);
 }
 
 function getLoginCreds(): { user: string; pass: string } | null {
@@ -24,8 +32,41 @@ function getLoginCreds(): { user: string; pass: string } | null {
     return null;
 }
 
+function getDiscordOAuthConfig(): { clientId: string; clientSecret: string; redirectUri: string } | null {
+    const clientId = (process.env.ADMIN_WEB_DISCORD_OAUTH_CLIENT_ID ?? process.env.BD_DISCORD_CLIENTID ?? '').trim();
+    const clientSecret = (process.env.ADMIN_WEB_DISCORD_OAUTH_CLIENT_SECRET ?? '').trim();
+    const redirectUri = (process.env.ADMIN_WEB_DISCORD_OAUTH_REDIRECT_URI ?? '').trim();
+    if (!clientId || !clientSecret || !redirectUri) {
+        return null;
+    }
+    return { clientId, clientSecret, redirectUri };
+}
+
 function adminAuthConfigured(): boolean {
-    return getLoginCreds() !== null || getLegacyBearerToken() !== undefined;
+    return getLoginCreds() !== null || getLegacyBearerToken() !== undefined || getDiscordOAuthConfig() !== null;
+}
+
+function sanitizeReturnTo(value: string | null, fallback: string): string {
+    if (!value) return fallback;
+    if (value.startsWith('/')) return value;
+    try {
+        const u = new URL(value);
+        if (u.protocol === 'http:' || u.protocol === 'https:') {
+            return u.toString();
+        }
+    } catch {
+        // noop
+    }
+    return fallback;
+}
+
+function sendHtml(res: ServerResponse, code: number, html: string): void {
+    res.writeHead(code, {
+        ...corsHeaders(),
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(html),
+    });
+    res.end(html);
 }
 
 function parseBearer(req: IncomingMessage): string | null {
@@ -105,38 +146,54 @@ function readRoleMappingsData(): unknown {
 
 /**
  * HTTP admin UI. Configure either:
+ * - `ADMIN_WEB_DISCORD_OAUTH_CLIENT_SECRET` + `ADMIN_WEB_DISCORD_OAUTH_REDIRECT_URI` (recommended),
  * - `ADMIN_WEB_USER` + `ADMIN_WEB_PASSWORD` (recommended), or
  * - `ADMIN_WEB_TOKEN` (legacy static bearer).
  * Sessions are issued on login and accepted as `Authorization: Bearer <session>`.
  */
 export function startAdminServer(client: CustomClient): void {
     if (!adminAuthConfigured()) {
-        console.log('[Admin] Web UI disabled: set ADMIN_WEB_USER + ADMIN_WEB_PASSWORD, or ADMIN_WEB_TOKEN in .env.');
+        console.log('[Admin] Web UI disabled: configure Discord OAuth, ADMIN_WEB_USER/PASSWORD, or ADMIN_WEB_TOKEN in .env.');
         return;
     }
 
     const legacyToken = getLegacyBearerToken();
     const loginCreds = getLoginCreds();
-    const sessions = new Map<string, number>();
+    const discordOAuth = getDiscordOAuthConfig();
+    const sessions = new Map<string, { expiresAt: number; userId?: string; userTag?: string; avatarUrl?: string }>();
+    const oauthStates = new Map<string, { expiresAt: number; returnTo: string }>();
 
     function pruneSessions(): void {
         const now = Date.now();
-        for (const [k, exp] of sessions) {
-            if (exp <= now) sessions.delete(k);
+        for (const [k, v] of sessions) {
+            if (v.expiresAt <= now) sessions.delete(k);
+        }
+        for (const [k, v] of oauthStates) {
+            if (v.expiresAt <= now) oauthStates.delete(k);
         }
     }
 
-    function createSession(): string {
+    function createSession(user?: { userId: string; userTag: string; avatarUrl?: string }): string {
         pruneSessions();
         const t = randomBytes(32).toString('hex');
-        sessions.set(t, Date.now() + SESSION_MS);
+        const session: { expiresAt: number; userId?: string; userTag?: string; avatarUrl?: string } = {
+            expiresAt: Date.now() + SESSION_MS,
+        };
+        if (user) {
+            session.userId = user.userId;
+            session.userTag = user.userTag;
+            if (user.avatarUrl) {
+                session.avatarUrl = user.avatarUrl;
+            }
+        }
+        sessions.set(t, session);
         return t;
     }
 
     function sessionValid(token: string): boolean {
         pruneSessions();
-        const exp = sessions.get(token);
-        return exp !== undefined && exp > Date.now();
+        const session = sessions.get(token);
+        return session !== undefined && session.expiresAt > Date.now();
     }
 
     function isAuthorized(req: IncomingMessage): boolean {
@@ -144,6 +201,55 @@ export function startAdminServer(client: CustomClient): void {
         if (!b) return false;
         if (legacyToken !== undefined && b === legacyToken) return true;
         return sessionValid(b);
+    }
+
+    async function exchangeDiscordCode(code: string): Promise<string> {
+        if (!discordOAuth) throw new Error('Discord OAuth is not configured');
+        const body = new URLSearchParams({
+            client_id: discordOAuth.clientId,
+            client_secret: discordOAuth.clientSecret,
+            grant_type: 'authorization_code',
+            code,
+            redirect_uri: discordOAuth.redirectUri,
+        });
+        const res = await fetch('https://discord.com/api/oauth2/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body,
+        });
+        const json = await res.json() as { access_token?: string; error_description?: string };
+        if (!res.ok || !json.access_token) {
+            throw new Error(json.error_description ?? 'Failed to exchange Discord OAuth code');
+        }
+        return json.access_token;
+    }
+
+    async function fetchDiscordUser(accessToken: string): Promise<{ id: string; username: string; discriminator: string; avatar: string | null }> {
+        const res = await fetch('https://discord.com/api/users/@me', {
+            headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const json = await res.json() as { id?: string; username?: string; discriminator?: string; avatar?: string | null };
+        if (!res.ok || !json.id || !json.username) {
+            throw new Error('Failed to fetch Discord user');
+        }
+        return {
+            id: json.id,
+            username: json.username,
+            discriminator: json.discriminator ?? '0',
+            avatar: typeof json.avatar === 'string' ? json.avatar : null,
+        };
+    }
+
+    async function userAllowedForAdmin(discordUserId: string): Promise<boolean> {
+        const cfg = ConfigLoader.getConfig();
+        const roleIds = parseCommaList(process.env.ADMIN_WEB_ALLOWED_ROLE_IDS);
+        const requiredRoleIds = roleIds.length > 0 ? roleIds : cfg.permissions.mainOpAdminRoleIds;
+        const guild = await client.guilds.fetch(cfg.guildId);
+        const member = await guild.members.fetch(discordUserId);
+        if (requiredRoleIds.length === 0) {
+            return true;
+        }
+        return requiredRoleIds.some((roleId) => member.roles.cache.has(roleId));
     }
 
     const host = process.env.ADMIN_WEB_HOST ?? '127.0.0.1';
@@ -181,7 +287,73 @@ export function startAdminServer(client: CustomClient): void {
                 sendJson(res, 200, {
                     loginEnabled: loginCreds !== null,
                     legacyTokenEnabled: legacyToken !== undefined,
+                    discordOauthEnabled: discordOAuth !== null,
                 });
+                return;
+            }
+
+            if (req.method === 'GET' && reqUrl.pathname === '/api/auth/discord/start') {
+                if (!discordOAuth) {
+                    sendJson(res, 400, { error: 'Discord OAuth is not configured on the server.' });
+                    return;
+                }
+                const state = randomBytes(16).toString('hex');
+                const fallbackReturnTo = '/';
+                const returnTo = sanitizeReturnTo(reqUrl.searchParams.get('returnTo'), fallbackReturnTo);
+                oauthStates.set(state, { expiresAt: Date.now() + OAUTH_STATE_TTL_MS, returnTo });
+                const auth = new URL('https://discord.com/oauth2/authorize');
+                auth.searchParams.set('client_id', discordOAuth.clientId);
+                auth.searchParams.set('response_type', 'code');
+                auth.searchParams.set('redirect_uri', discordOAuth.redirectUri);
+                auth.searchParams.set('scope', 'identify');
+                auth.searchParams.set('state', state);
+                res.writeHead(302, { Location: auth.toString() });
+                res.end();
+                return;
+            }
+
+            if (req.method === 'GET' && reqUrl.pathname === '/api/auth/discord/callback') {
+                if (!discordOAuth) {
+                    sendJson(res, 400, { error: 'Discord OAuth is not configured on the server.' });
+                    return;
+                }
+                pruneSessions();
+                const state = reqUrl.searchParams.get('state') ?? '';
+                const code = reqUrl.searchParams.get('code') ?? '';
+                const stateInfo = oauthStates.get(state);
+                oauthStates.delete(state);
+                if (!stateInfo || !code) {
+                    sendHtml(res, 400, '<!doctype html><html><body><h3>Discord sign-in failed.</h3><p>Invalid or expired OAuth state.</p></body></html>');
+                    return;
+                }
+                try {
+                    const accessToken = await exchangeDiscordCode(code);
+                    const user = await fetchDiscordUser(accessToken);
+                    const allowed = await userAllowedForAdmin(user.id);
+                    if (!allowed) {
+                        sendHtml(res, 403, '<!doctype html><html><body><h3>Access denied.</h3><p>Your Discord account is not allowed to access this admin portal.</p></body></html>');
+                        return;
+                    }
+                    const tag = user.discriminator === '0' ? user.username : `${user.username}#${user.discriminator}`;
+                    const avatarUrl = user.avatar
+                        ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=128`
+                        : undefined;
+                    const sessionUser: { userId: string; userTag: string; avatarUrl?: string } = {
+                        userId: user.id,
+                        userTag: tag,
+                    };
+                    if (avatarUrl) {
+                        sessionUser.avatarUrl = avatarUrl;
+                    }
+                    const sessionToken = createSession(sessionUser);
+                    const sep = stateInfo.returnTo.includes('?') ? '&' : '?';
+                    const redirectTo = `${stateInfo.returnTo}${sep}sessionToken=${encodeURIComponent(sessionToken)}&auth=ok`;
+                    res.writeHead(302, { Location: redirectTo });
+                    res.end();
+                } catch (e) {
+                    const msg = e instanceof Error ? e.message : String(e);
+                    sendHtml(res, 500, `<!doctype html><html><body><h3>Discord sign-in failed.</h3><p>${msg}</p></body></html>`);
+                }
                 return;
             }
 
@@ -222,6 +394,33 @@ export function startAdminServer(client: CustomClient): void {
                 const b = parseBearer(req);
                 if (b && sessions.has(b)) sessions.delete(b);
                 sendJson(res, 200, { ok: true });
+                return;
+            }
+
+            if (req.method === 'GET' && reqUrl.pathname === '/api/auth/session') {
+                const bearer = parseBearer(req);
+                if (!bearer) {
+                    sendJson(res, 401, { error: 'Unauthorized' });
+                    return;
+                }
+                if (legacyToken !== undefined && bearer === legacyToken) {
+                    sendJson(res, 200, { authenticated: true, mode: 'legacy-token', user: null });
+                    return;
+                }
+                const session = sessions.get(bearer);
+                if (!session || session.expiresAt <= Date.now()) {
+                    sendJson(res, 401, { error: 'Unauthorized' });
+                    return;
+                }
+                sendJson(res, 200, {
+                    authenticated: true,
+                    mode: 'discord-oauth',
+                    user: {
+                        id: session.userId ?? null,
+                        tag: session.userTag ?? null,
+                        avatarUrl: session.avatarUrl ?? null,
+                    },
+                });
                 return;
             }
 
@@ -375,6 +574,9 @@ export function startAdminServer(client: CustomClient): void {
 
     server.listen(port, host, () => {
         console.log(`[Admin] Web UI: http://${host}:${port}/`);
+        if (discordOAuth) {
+            console.log('[Admin] Discord OAuth sign-in is enabled.');
+        }
         if (loginCreds) {
             console.log('[Admin] Sign in with ADMIN_WEB_USER / ADMIN_WEB_PASSWORD (not your Discord bot token).');
         }
