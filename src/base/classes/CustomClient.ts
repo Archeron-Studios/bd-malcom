@@ -63,9 +63,10 @@ export default class CustomClient extends Client implements ICustomClient {
 
             // Run initialization asynchronously (don't await here)
             // This allows the clientReady handler to return while long work continues
-            this.runInitialization().catch(err => {
+            this.runInitialization().catch((err) => {
                 console.error("[Bot] Error during initialization:", err);
                 Logger.logError('Initialization', err);
+                void this.postStartupErrorToHello(err);
             });
         });
 
@@ -513,9 +514,6 @@ export default class CustomClient extends Client implements ICustomClient {
         // register commands
         await registerCommands(this.config.token, this.config.clientId, this.config.guildId, this.config);
 
-        const helloChannel = await this.getHelloChannel();
-        await this.sendHelloWorld(helloChannel);
-        
         console.log("[Bot] Initialization complete!");
         const everyMin = this.config.roleAutoSyncIntervalMinutes;
         console.log(`[Bot] Setting up automatic role sync (every ${everyMin} minutes)...`);
@@ -710,18 +708,19 @@ export default class CustomClient extends Client implements ICustomClient {
         }
     }
 
-    private async sendHelloWorld(channel: TextChannel | null): Promise<void> {
+    private async postStartupErrorToHello(err: unknown): Promise<void> {
+        const channel = await this.getHelloChannel();
         if (!channel) return;
         try {
+            const msg = err instanceof Error ? err.message : String(err);
             const embed = new EmbedBuilder()
-                .setTitle("BD Bot Online")
-                .setDescription("Malcom initalising")
-                .setColor(0x00ae86)
-                .setTimestamp()
-
+                .setTitle("Bot startup failed")
+                .setDescription(msg.length > 2000 ? `${msg.slice(0, 1997)}...` : msg)
+                .setColor(0xed4245)
+                .setTimestamp();
             await channel.send({ embeds: [embed] });
-        } catch (err) {
-            console.error("Failed to send Hello World message:", err);
+        } catch (sendErr) {
+            console.error("Failed to post startup error to hello channel:", sendErr);
         }
     }
 
