@@ -10,7 +10,9 @@
     "clean": "del /s /q dist",
     "build": "tsc --build",
     "start": "npm run clean && npm run build && node dist/index.js",
-    "startNoClean": "npm run build && node dist/index.js"
+    "startNoClean": "npm run build && node dist/index.js",
+    "service:install": "node service-install.cjs",
+    "service:uninstall": "node service-uninstall.cjs"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.4.2",
@@ -32,6 +34,7 @@
   "devDependencies": {
     "@types/node": "^24.9.2",
     "@types/pg": "^8.18.0",
+    "node-windows": "^1.0.0-beta.8",
     "prisma": "^6.18.0"
   }
 }

@@ -1,5 +1,5 @@
 {
-  "roleAutoSyncIntervalMinutes": 5,
+  "roleAutoSyncIntervalMinutes": 30,
   "helloChannelId": "1066559609113944124",
   "pboUploadDir": "D:\\SteamLibrary\\steamapps\\common\\Arma 3\\MPMissions",
   "channels": {
