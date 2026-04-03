@@ -119,7 +119,7 @@ export class RoleSyncService {
             const batch = serviceRecords.slice(i, i + BATCH_SIZE);
             
             // Process batch in parallel
-            const batchPromises = batch.map(async (record) => {
+            const batchPromises = batch.map(async (record: (typeof serviceRecords)[number]) => {
                 try {
                     const discordUserId = record.DiscordID;
 
