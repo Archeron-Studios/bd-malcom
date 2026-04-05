@@ -82,21 +82,9 @@ export async function handleSendPbo(interaction: ChatInputCommandInteraction): P
             fs.mkdirSync(tempDir, { recursive: true });
         }
 
-        // Use original filename, handle duplicates with counter
-        const originalName = attachment.name;
-        const baseName = path.basename(originalName, '.pbo');
-        const extension = '.pbo';
-        
-        let finalFilename = originalName;
-        let filePath = path.join(tempDir, finalFilename);
-        let counter = 1;
-        
-        // If file exists, add counter (filename (1).pbo, filename (2).pbo, etc.)
-        while (fs.existsSync(filePath)) {
-            finalFilename = `${baseName} (${counter})${extension}`;
-            filePath = path.join(tempDir, finalFilename);
-            counter++;
-        }
+        // Same basename overwrites the existing file on disk
+        const finalFilename = attachment.name;
+        const filePath = path.join(tempDir, finalFilename);
 
         console.log(`[SendPBO] Downloading ${attachment.name} from ${interaction.user.tag}...`);
         console.log(`[SendPBO] Upload directory: ${tempDir}`);
@@ -118,7 +106,7 @@ export async function handleSendPbo(interaction: ChatInputCommandInteraction): P
 
         const successEmbed = new EmbedBuilder()
             .setTitle("PBO File Uploaded Successfully")
-            .setDescription(`**File:** ${attachment.name}\n**Size:** ${formatBytes(attachment.size)}\n**Saved as:** ${finalFilename}`)
+            .setDescription(`**File:** ${attachment.name}\n**Size:** ${formatBytes(attachment.size)}\n**Saved as:** ${finalFilename} (replaces any existing file with the same name)`)
             .setColor(0x00ae86)
             .setFooter({ text: `Uploaded by ${interaction.user.tag}` })
             .setTimestamp();
