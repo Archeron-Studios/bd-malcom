@@ -397,6 +397,31 @@
           </div>
         </div>
       </details>
+
+      <details class="adv" open>
+        <summary>Nickname sync (runs with role sync)</summary>
+        <div class="inner">
+          <div class="row">
+            <div style="flex:1;min-width:min(100%,24rem);">
+              <label for="nicknameTemplate">Nickname template</label>
+              <input type="text" id="nicknameTemplate" spellcheck="false" style="width:100%;max-width:42rem;" />
+              <p class="hint" style="margin-bottom:0">
+                Placeholders: <code>{rankAbbr}</code>, <code>{playerName}</code> (from <code>bd_core.Playername</code>).
+                Members without a player name in the DB are left unchanged on Discord.
+              </p>
+            </div>
+          </div>
+          <div class="row" style="margin-top:0.75rem;">
+            <div style="flex:1;min-width:min(100%,24rem);">
+              <label for="nicknameRankAbbrevOverridesJson">Rank abbrev overrides (JSON object)</label>
+              <textarea id="nicknameRankAbbrevOverridesJson" rows="6" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace;font-size:0.85rem;"></textarea>
+              <p class="hint" style="margin-bottom:0">
+                Optional. Keys = full rank label as stored in the database; values = shorthand (same idea as the website <code>Memberarray.ts</code>).
+              </p>
+            </div>
+          </div>
+        </div>
+      </details>
     </section>
 
     <!-- Logs -->
@@ -468,7 +493,7 @@
             <div>
               <label for="roleAutoSyncIntervalMinutes">Minutes between auto syncs</label>
               <input type="number" id="roleAutoSyncIntervalMinutes" min="5" max="10080" step="1" value="60" style="max-width:8rem;" />
-              <p class="hint" style="margin-bottom:0">Stored in <code>data/botSettings.json</code> (allowed range 5–10080). The bot picks up changes immediately after you save — no restart.</p>
+              <p class="hint" style="margin-bottom:0">Stored in <code>data/botSettings.json</code> (allowed range 5–10080). The bot picks up changes immediately after you save — no restart. Nickname template and rank overrides are under the <strong>Settings</strong> tab.</p>
             </div>
             <div style="align-self:end;">
               <button type="button" class="secondary" id="btnRoleSyncIntervalSave">Save interval</button>
@@ -844,9 +869,48 @@
       $('feature_scheduledMainOpPostsEnabled').checked = features.scheduledMainOpPostsEnabled !== false;
       $('feature_roleSyncEnabled').checked = features.roleSyncEnabled !== false;
       $('feature_autoRoleSyncEnabled').checked = features.autoRoleSyncEnabled !== false;
+      const ns = data.nicknameSync || {};
+      const nt = $('nicknameTemplate');
+      if (nt) {
+        nt.value =
+          typeof ns.nicknameTemplate === 'string' && ns.nicknameTemplate.trim()
+            ? ns.nicknameTemplate
+            : '{rankAbbr}. {playerName}';
+      }
+      const njo = $('nicknameRankAbbrevOverridesJson');
+      if (njo) {
+        const o = ns.nicknameRankAbbrevOverrides && typeof ns.nicknameRankAbbrevOverrides === 'object' ? ns.nicknameRankAbbrevOverrides : {};
+        njo.value = JSON.stringify(o, null, 2);
+      }
     }
 
     function readForm() {
+      const overridesRaw = $('nicknameRankAbbrevOverridesJson')
+        ? $('nicknameRankAbbrevOverridesJson').value.trim()
+        : '';
+      let nicknameRankAbbrevOverrides = {};
+      if (overridesRaw) {
+        try {
+          const parsed = JSON.parse(overridesRaw);
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Overrides must be a JSON object');
+          }
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v !== 'string') {
+              throw new Error('Each override value must be a string');
+            }
+          }
+          nicknameRankAbbrevOverrides = parsed;
+        } catch (e) {
+          throw new Error(
+            'Invalid JSON in rank abbrev overrides: ' + (e && e.message ? e.message : String(e)),
+          );
+        }
+      }
+      const tmplEl = $('nicknameTemplate');
+      const nicknameTemplate =
+        tmplEl && tmplEl.value.trim() ? tmplEl.value.trim() : '{rankAbbr}. {playerName}';
+
       return {
         roleAutoSyncIntervalMinutes: clampRoleAutoSyncIntervalMinutes(
           parseInt($('roleAutoSyncIntervalMinutes').value, 10),
@@ -871,6 +935,10 @@
           roleSyncEnabled: $('feature_roleSyncEnabled').checked,
           autoRoleSyncEnabled: $('feature_autoRoleSyncEnabled').checked,
           scheduledMainOpPostsEnabled: $('feature_scheduledMainOpPostsEnabled').checked,
+        },
+        nicknameSync: {
+          nicknameTemplate,
+          nicknameRankAbbrevOverrides,
         },
       };
     }

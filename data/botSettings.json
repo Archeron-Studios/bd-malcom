@@ -28,5 +28,9 @@
     "roleSyncEnabled": true,
     "autoRoleSyncEnabled": true,
     "scheduledMainOpPostsEnabled": false
+  },
+  "nicknameSync": {
+    "nicknameTemplate": "{rankAbbr}. {playerName}",
+    "nicknameRankAbbrevOverrides": {}
   }
 }

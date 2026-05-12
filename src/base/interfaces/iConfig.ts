@@ -26,6 +26,22 @@ export interface IRoleMappings {
     sshops: Record<string, string | string[]>;
 }
 
+/** Nickname formatting during member sync (see `data/botSettings.json`). */
+export interface INicknameSyncSettings {
+    /**
+     * Placeholders: `{rankAbbr}`, `{playerName}`.
+     * Default matches site style, e.g. `LCDR. R. Ribbington`.
+     */
+    nicknameTemplate: string;
+    /** Full rank label (as in DB) → abbreviation; merged over built-in MARINE/NAVY table. */
+    nicknameRankAbbrevOverrides: Record<string, string>;
+}
+
+export const DEFAULT_NICKNAME_SYNC_SETTINGS: INicknameSyncSettings = {
+    nicknameTemplate: "{rankAbbr}. {playerName}",
+    nicknameRankAbbrevOverrides: {},
+};
+
 /** Persisted in `data/botSettings.json` — safe to edit via admin UI (no Discord token). */
 export interface IBotSettings {
     /**
@@ -54,6 +70,7 @@ export interface IBotSettings {
         autoRoleSyncEnabled: boolean;
         scheduledMainOpPostsEnabled: boolean;
     };
+    nicknameSync: INicknameSyncSettings;
 }
 
 export interface IConfig {
@@ -84,4 +101,5 @@ export interface IConfig {
         autoRoleSyncEnabled: boolean;
         scheduledMainOpPostsEnabled: boolean;
     };
+    nicknameSync: INicknameSyncSettings;
 }

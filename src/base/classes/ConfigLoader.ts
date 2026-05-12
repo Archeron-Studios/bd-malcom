@@ -1,5 +1,6 @@
 import { config } from 'dotenv';
-import type { IConfig, IRoleMappings, IBotSettings } from '../interfaces/iConfig.js';
+import type { IConfig, IRoleMappings, IBotSettings, INicknameSyncSettings } from '../interfaces/iConfig.js';
+import { DEFAULT_NICKNAME_SYNC_SETTINGS } from '../interfaces/iConfig.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 config();
@@ -49,6 +50,7 @@ function defaultBotSettingsFromEnv(): IBotSettings {
             autoRoleSyncEnabled: true,
             scheduledMainOpPostsEnabled: true,
         },
+        nicknameSync: { ...DEFAULT_NICKNAME_SYNC_SETTINGS },
     };
 }
 
@@ -127,6 +129,47 @@ function parseRoleMappingsJson(raw: unknown): IRoleMappings {
     return result;
 }
 
+function parseNicknameRankAbbrevOverrides(raw: unknown, fieldPath: string): Record<string, string> {
+    if (raw === undefined || raw === null) {
+        return {};
+    }
+    if (!isRecord(raw)) {
+        throw new Error(`${fieldPath} must be an object of string rank labels to string abbreviations`);
+    }
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw)) {
+        const key = k.trim();
+        if (!key) continue;
+        if (typeof v !== 'string') {
+            throw new Error(`${fieldPath}: value for "${key}" must be a string`);
+        }
+        const val = v.trim();
+        if (val.length > 0) {
+            out[key] = val;
+        }
+    }
+    return out;
+}
+
+function parseNicknameSync(raw: unknown): INicknameSyncSettings {
+    if (!raw || !isRecord(raw)) {
+        return { ...DEFAULT_NICKNAME_SYNC_SETTINGS };
+    }
+    const templateRaw = raw.nicknameTemplate;
+    const template =
+        typeof templateRaw === 'string' && templateRaw.trim().length > 0
+            ? templateRaw.trim()
+            : DEFAULT_NICKNAME_SYNC_SETTINGS.nicknameTemplate;
+    const overrides = parseNicknameRankAbbrevOverrides(
+        raw.nicknameRankAbbrevOverrides,
+        'botSettings.json: nicknameSync.nicknameRankAbbrevOverrides',
+    );
+    return {
+        nicknameTemplate: template,
+        nicknameRankAbbrevOverrides: overrides,
+    };
+}
+
 function parseBotSettingsJson(raw: unknown): IBotSettings {
     if (!isRecord(raw)) {
         throw new Error('botSettings.json must be a JSON object');
@@ -191,6 +234,7 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
             autoRoleSyncEnabled: featureFlag('autoRoleSyncEnabled', true),
             scheduledMainOpPostsEnabled: featureFlag('scheduledMainOpPostsEnabled', true),
         },
+        nicknameSync: parseNicknameSync(raw.nicknameSync),
     };
 }
 
@@ -270,6 +314,10 @@ export class ConfigLoader {
                 roleSyncEnabled: bot.features.roleSyncEnabled,
                 autoRoleSyncEnabled: bot.features.autoRoleSyncEnabled,
                 scheduledMainOpPostsEnabled: bot.features.scheduledMainOpPostsEnabled,
+            },
+            nicknameSync: {
+                nicknameTemplate: bot.nicknameSync.nicknameTemplate,
+                nicknameRankAbbrevOverrides: { ...bot.nicknameSync.nicknameRankAbbrevOverrides },
             },
             roleMappings: this.loadRoleMappings(),
         };

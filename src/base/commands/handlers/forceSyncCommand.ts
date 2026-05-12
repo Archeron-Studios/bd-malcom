@@ -1,15 +1,21 @@
 import { ChatInputCommandInteraction, EmbedBuilder, MessageFlags, TextChannel } from "discord.js";
-import { chunkSkippedMemberEmbedDescriptions, RoleSyncService } from "../../classes/RoleSyncService.js";
+import {
+    chunkSkippedMemberEmbedDescriptions,
+    formatMemberSyncReportBlock,
+    memberHadSyncReportableChanges,
+    RoleSyncService,
+} from "../../classes/RoleSyncService.js";
 import type { SyncResult } from "../../classes/RoleSyncService.js";
-import type { IRoleMappings } from "../../interfaces/iConfig.js";
+import type { INicknameSyncSettings, IRoleMappings } from "../../interfaces/iConfig.js";
 
 export async function handleForceSync(
     interaction: ChatInputCommandInteraction,
     roleMappings: IRoleMappings,
+    nicknameSync: INicknameSyncSettings,
     logsChannelId: string,
     onSyncStart: () => void,
     onSyncEnd: () => void,
-    processQueuedLeaves: () => Promise<void>
+    processQueuedLeaves: () => Promise<void>,
 ): Promise<void> {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
@@ -19,32 +25,32 @@ export async function handleForceSync(
         return;
     }
 
-    // Give the user quick feedback so the command appears responsive.
     await interaction.editReply("Starting role sync… results will be posted here and in the logs channel when complete.");
 
     onSyncStart();
 
-    // Run the heavy work asynchronously so the interaction responds quickly.
     (async () => {
         try {
-            const roleSync = new RoleSyncService(guild, roleMappings);
+            const roleSync = new RoleSyncService(guild, roleMappings, nicknameSync);
             const result = await roleSync.syncAllRoles();
-            console.log(`[ForceSync] Complete — synced: ${result.synced}, skipped: ${result.skipped}, errors: ${result.errors}`);
-            
+            console.log(
+                `[ForceSync] Complete — synced: ${result.synced}, skipped: ${result.skipped}, errors: ${result.errors}, nicknameErrors: ${result.nicknameErrors}`,
+            );
+
             const summaryEmbed = new EmbedBuilder()
                 .setTitle("Force Sync Complete")
-                .setColor(result.errors > 0 ? 0xffa500 : 0x00ae86)
+                .setColor(result.errors > 0 || result.nicknameErrors > 0 ? 0xffa500 : 0x00ae86)
                 .addFields(
                     { name: "Synced", value: `${result.synced}`, inline: true },
                     { name: "Skipped", value: `${result.skipped}`, inline: true },
                     { name: "Errors", value: `${result.errors}`, inline: true },
+                    { name: "Nickname errors", value: `${result.nicknameErrors}`, inline: true },
                     { name: "Members Updated", value: `${result.memberResults.length}`, inline: true },
                 )
                 .setTimestamp();
 
             await interaction.editReply({ embeds: [summaryEmbed] });
 
-            // Post detailed report to logs channel
             try {
                 const logsChannel = await interaction.client.channels.fetch(logsChannelId);
                 if (logsChannel instanceof TextChannel) {
@@ -54,7 +60,6 @@ export async function handleForceSync(
                 console.error("[ForceSync] Failed to post to logs channel:", err);
             }
 
-            // Process any queued member leave events after sync
             onSyncEnd();
             await processQueuedLeaves();
         } catch (err) {
@@ -70,14 +75,14 @@ export async function handleForceSync(
 }
 
 async function postSyncReport(channel: TextChannel, result: SyncResult): Promise<void> {
-    // Summary embed
     const summaryEmbed = new EmbedBuilder()
         .setTitle("Role Sync Complete")
-        .setColor(result.errors > 0 ? 0xffa500 : 0x00ae86)
+        .setColor(result.errors > 0 || result.nicknameErrors > 0 ? 0xffa500 : 0x00ae86)
         .addFields(
             { name: "Synced", value: `${result.synced}`, inline: true },
             { name: "Skipped", value: `${result.skipped}`, inline: true },
             { name: "Errors", value: `${result.errors}`, inline: true },
+            { name: "Nickname errors", value: `${result.nicknameErrors}`, inline: true },
             { name: "Members Updated", value: `${result.memberResults.length}`, inline: true },
         )
         .setTimestamp();
@@ -100,31 +105,17 @@ async function postSyncReport(channel: TextChannel, result: SyncResult): Promise
         await channel.send({ embeds: [skippedEmbed] });
     }
 
-    const membersWithChanges = result.memberResults.filter(
-        (m) => m.rolesAdded.length > 0 || m.rolesRemoved.length > 0
-    );
+    const membersWithChanges = result.memberResults.filter(memberHadSyncReportableChanges);
 
     if (membersWithChanges.length === 0) return;
 
-    // limit for members is 10 #TODO: may need to remove this extra message part for who had roles assigned
     const chunkSize = 10;
     for (let i = 0; i < membersWithChanges.length; i += chunkSize) {
         const chunk = membersWithChanges.slice(i, i + chunkSize);
-        const lines: string[] = [];
-
-        for (const member of chunk) {
-            const parts: string[] = [];
-            if (member.rolesAdded.length > 0) {
-                parts.push(`+ ${member.rolesAdded.join(", ")}`);
-            }
-            if (member.rolesRemoved.length > 0) {
-                parts.push(`- ${member.rolesRemoved.join(", ")}`);
-            }
-            lines.push(`<@${member.discordUserId}> has been updated:\n${parts.join("\n")}`);
-        }
+        const lines = chunk.map((m) => formatMemberSyncReportBlock(m));
 
         const embed = new EmbedBuilder()
-            .setTitle("Member Role Updates")
+            .setTitle("Member sync updates")
             .setDescription(lines.join("\n\n"))
             .setColor(0x3498db)
             .setTimestamp();

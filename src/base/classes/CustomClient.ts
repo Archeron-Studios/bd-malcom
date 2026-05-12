@@ -3,8 +3,12 @@ import type { Message, PartialMessage } from "discord.js";
 import type ICustomClient from "../interfaces/iCustomClient.js";
 import type { IConfig } from "../interfaces/iConfig.js";
 import { ConfigLoader } from "./ConfigLoader.js";
-import { RoleSyncService } from "./RoleSyncService.js";
-import { chunkSkippedMemberEmbedDescriptions } from "./RoleSyncService.js";
+import {
+    RoleSyncService,
+    chunkSkippedMemberEmbedDescriptions,
+    formatMemberSyncReportBlock,
+    memberHadSyncReportableChanges,
+} from "./RoleSyncService.js";
 import type { SyncResult } from "./RoleSyncService.js";
 import { registerCommands } from "../commands/registerCommands.js";
 import { handleUploadPbo, handleSendPbo } from "../commands/handlers/uploadPboCommand.js";
@@ -108,6 +112,7 @@ export default class CustomClient extends Client implements ICustomClient {
                     await handleForceSync(
                         interaction,
                         this.config.roleMappings,
+                        this.config.nicknameSync,
                         this.config.channels.logs,
                         () => { this.isSyncing = true; },
                         () => { this.isSyncing = false; },
@@ -727,7 +732,7 @@ export default class CustomClient extends Client implements ICustomClient {
     private async syncRoles(channel: TextChannel | null): Promise<void> {
         try {
             const guild = await this.guilds.fetch(this.config.guildId);
-            const roleSync = new RoleSyncService(guild, this.config.roleMappings);
+            const roleSync = new RoleSyncService(guild, this.config.roleMappings, this.config.nicknameSync);
 
             console.log("[RoleSync] Starting role sync...");
             const result = await roleSync.syncAllRoles();
@@ -753,11 +758,12 @@ export default class CustomClient extends Client implements ICustomClient {
         // Summary embed
         const summaryEmbed = new EmbedBuilder()
             .setTitle("Role Sync Complete")
-            .setColor(result.errors > 0 ? 0xffa500 : 0x00ae86)
+            .setColor(result.errors > 0 || result.nicknameErrors > 0 ? 0xffa500 : 0x00ae86)
             .addFields(
                 { name: "Synced", value: `${result.synced}`, inline: true },
                 { name: "Skipped", value: `${result.skipped}`, inline: true },
                 { name: "Errors", value: `${result.errors}`, inline: true },
+                { name: "Nickname errors", value: `${result.nicknameErrors ?? 0}`, inline: true },
                 { name: "Members Updated", value: `${result.memberResults.length}`, inline: true },
             )
             .setTimestamp();
@@ -780,31 +786,17 @@ export default class CustomClient extends Client implements ICustomClient {
             await channel.send({ embeds: [skippedEmbed] });
         }
 
-        const membersWithChanges = result.memberResults.filter(
-            (m) => m.rolesAdded.length > 0 || m.rolesRemoved.length > 0
-        );
+        const membersWithChanges = result.memberResults.filter(memberHadSyncReportableChanges);
 
         if (membersWithChanges.length === 0) return;
 
-        // limit for members is 10 #TODO: may need to remove this extra message part for who had roles assigned
         const chunkSize = 10;
         for (let i = 0; i < membersWithChanges.length; i += chunkSize) {
             const chunk = membersWithChanges.slice(i, i + chunkSize);
-            const lines: string[] = [];
-
-            for (const member of chunk) {
-                const parts: string[] = [];
-                if (member.rolesAdded.length > 0) {
-                    parts.push(`+ ${member.rolesAdded.join(", ")}`);
-                }
-                if (member.rolesRemoved.length > 0) {
-                    parts.push(`- ${member.rolesRemoved.join(", ")}`);
-                }
-                lines.push(`<@${member.discordUserId}> has been updated:\n${parts.join("\n")}`);
-            }
+            const lines = chunk.map((m) => formatMemberSyncReportBlock(m));
 
             const embed = new EmbedBuilder()
-                .setTitle("Member Role Updates")
+                .setTitle("Member sync updates")
                 .setDescription(lines.join("\n\n"))
                 .setColor(0x3498db)
                 .setTimestamp();

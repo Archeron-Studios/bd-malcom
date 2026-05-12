@@ -1,4 +1,5 @@
 {
+  "roleAutoSyncIntervalMinutes": 60,
   "helloChannelId": "",
   "pboUploadDir": "./temp/pbo_uploads",
   "channels": {
@@ -13,5 +14,15 @@
   "permissions": {
     "mainOpAdminRoleIds": [],
     "zeusRequiredRoleIds": []
+  },
+  "features": {
+    "operationCommandsEnabled": true,
+    "roleSyncEnabled": true,
+    "autoRoleSyncEnabled": true,
+    "scheduledMainOpPostsEnabled": true
+  },
+  "nicknameSync": {
+    "nicknameTemplate": "{rankAbbr}. {playerName}",
+    "nicknameRankAbbrevOverrides": {}
   }
 }
