@@ -1,4 +1,5 @@
 import { REST, Routes, SlashCommandBuilder } from "discord.js";
+import { Logger } from "../classes/Logger.js";
 import type { IConfig } from "../interfaces/iConfig.js";
 
 // NEW SLASH CMDS HERE - gets it registered, the cmd then goes to CustomClient.ts
@@ -79,12 +80,23 @@ export async function registerCommands(token: string, clientId: string, guildId:
 
     try {
         console.log("[Commands] Registering slash commands...");
-        await rest.put(
-            Routes.applicationGuildCommands(clientId, guildId),
-            { body: commands.map((cmd) => cmd.toJSON()) },
-        );
+        const body = commands.map((cmd) => cmd.toJSON());
+        await rest.put(Routes.applicationGuildCommands(clientId, guildId), { body });
+        const names = body
+            .map((c) => (typeof c === "object" && c !== null && "name" in c ? String((c as { name: string }).name) : "?"))
+            .join(", ");
         console.log("[Commands] Slash commands registered successfully.");
+        Logger.logEvent("Commands", `Guild slash commands registered (${body.length})`, {
+            guildId,
+            applicationId: clientId,
+            names,
+        });
     } catch (err) {
         console.error("[Commands] Failed to register slash commands:", err);
+        Logger.logError("Commands", err);
+        Logger.logEvent("Commands", "Guild slash command registration failed — check token, client ID, guild ID, and bot `applications.commands` scope", {
+            guildId,
+            applicationId: clientId,
+        });
     }
 }
