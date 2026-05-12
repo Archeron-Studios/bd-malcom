@@ -20,6 +20,9 @@ function buildCommands(config: IConfig): JsonCommand[] {
             .setName("forcenamesync")
             .setDescription("Force nickname sync only (no role changes)"),
         new SlashCommandBuilder()
+            .setName("namecheck")
+            .setDescription("Check nicknames vs database template (dry run — no changes)"),
+        new SlashCommandBuilder()
             .setName("uploadpbo")
             .setDescription("Get instructions to upload a PBO file"),
         new SlashCommandBuilder()

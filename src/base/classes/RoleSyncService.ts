@@ -8,6 +8,36 @@ import { Logger } from "./Logger.js";
 /** What to apply during a member sync run. */
 export type MemberSyncMode = "full" | "roles" | "nicknames";
 
+export type NicknameAuditStatus =
+    | "match"
+    | "would_change"
+    | "missing_player_name"
+    | "owner_mismatch"
+    | "not_manageable_mismatch";
+
+export interface NicknameAuditMemberRow {
+    discordUserId: string;
+    tag: string;
+    currentNickname: string | null;
+    desiredNickname: string | null;
+    status: NicknameAuditStatus;
+}
+
+export interface NicknameAuditResult {
+    totalRecords: number;
+    notInGuild: number;
+    inGuild: number;
+    match: number;
+    wouldChange: number;
+    missingPlayerName: number;
+    ownerMismatch: number;
+    notManageableMismatch: number;
+    wouldChangeRows: NicknameAuditMemberRow[];
+    ownerMismatchRows: NicknameAuditMemberRow[];
+    notManageableRows: NicknameAuditMemberRow[];
+    missingPlayerNameRows: NicknameAuditMemberRow[];
+}
+
 function getErrorStatus(err: unknown): number | undefined {
     if (!err || typeof err !== "object") return undefined;
     const s = (err as { status?: unknown }).status;
@@ -38,6 +68,8 @@ async function setGuildMemberNickname(member: GuildMember, nickname: string, rea
     }
 }
 
+export type NicknameApplySkipReason = "guild_owner" | "not_manageable";
+
 export interface MemberSyncResult {
     discordUserId: string;
     tag: string;
@@ -45,6 +77,9 @@ export interface MemberSyncResult {
     rolesRemoved: string[];
     nicknameChanged: boolean;
     nicknameSyncFailed: boolean;
+    /** Desired nickname differed but was not applied (owner or hierarchy). */
+    nicknameApplySkipped: boolean;
+    nicknameApplySkipReason: NicknameApplySkipReason | null;
     nicknamePrevious: string | null;
     nicknameNew: string | null;
 }
@@ -87,7 +122,8 @@ export function memberHadSyncReportableChanges(m: MemberSyncResult): boolean {
         m.rolesAdded.length > 0 ||
         m.rolesRemoved.length > 0 ||
         m.nicknameChanged ||
-        m.nicknameSyncFailed
+        m.nicknameSyncFailed ||
+        m.nicknameApplySkipped
     );
 }
 
@@ -105,6 +141,14 @@ export function formatMemberSyncReportBlock(m: MemberSyncResult): string {
         parts.push(`nickname: \`${prev}\` → \`${m.nicknameNew ?? ""}\``);
     } else if (m.nicknameSyncFailed) {
         parts.push(`nickname: failed to set (target: \`${m.nicknameNew ?? "?"}\`)`);
+    } else if (m.nicknameApplySkipped) {
+        const why =
+            m.nicknameApplySkipReason === "guild_owner"
+                ? "guild owner"
+                : m.nicknameApplySkipReason === "not_manageable"
+                  ? "not manageable (role order)"
+                  : "blocked";
+        parts.push(`nickname: skipped (${why}), target: \`${m.nicknameNew ?? "?"}\``);
     }
     return `<@${m.discordUserId}> has been updated:\n${parts.join("\n")}`;
 }
@@ -258,6 +302,7 @@ export class RoleSyncService {
         console.log(`[RoleSync] Processed ${serviceRecords.length} records in batches of ${BATCH_SIZE}`);
 
         const nickUpdated = memberResults.filter((m) => m.nicknameChanged).length;
+        const nickSkippedBlocked = memberResults.filter((m) => m.nicknameApplySkipped).length;
         const roleRows = memberResults.filter((m) => m.rolesAdded.length > 0 || m.rolesRemoved.length > 0).length;
         Logger.logEvent("MemberSync", `Sync run complete [mode=${mode}]`, {
             synced,
@@ -265,11 +310,150 @@ export class RoleSyncService {
             errors,
             nicknameErrors,
             nickUpdated,
+            nickSkippedBlocked,
             roleRowsWithChanges: roleRows,
             detailRows: memberResults.length,
         });
 
         return { synced, skipped, errors, nicknameErrors, memberResults, skippedMembers };
+    }
+
+    /**
+     * Compares each in-guild service record to the nickname template — no role or nickname writes.
+     */
+    async auditNicknames(): Promise<NicknameAuditResult> {
+        console.log("[NameCheck] Fetching guild members...");
+        await this.guild.members.fetch();
+        console.log("[NameCheck] Guild members cached.");
+
+        const me = this.guild.members.me;
+        if (me && !me.permissions.has(PermissionFlagsBits.ManageNicknames)) {
+            console.warn(
+                "[NameCheck] Bot lacks ManageNicknames — members listed as \"would change\" still need this permission to apply.",
+            );
+        }
+
+        const serviceRecords = await prisma.bd_servicerecord.findMany({
+            where: {
+                DiscordID: {
+                    not: "",
+                },
+            },
+            select: {
+                id: true,
+                DiscordID: true,
+                Rank: true,
+                User: {
+                    select: {
+                        bd_core: {
+                            select: {
+                                Playername: true,
+                            },
+                        },
+                    },
+                },
+            },
+        });
+
+        const MISSING_NAME_SAMPLE_CAP = 25;
+        let notInGuild = 0;
+        let inGuild = 0;
+        let match = 0;
+        let wouldChange = 0;
+        let missingPlayerName = 0;
+        let ownerMismatch = 0;
+        let notManageableMismatch = 0;
+        const wouldChangeRows: NicknameAuditMemberRow[] = [];
+        const ownerMismatchRows: NicknameAuditMemberRow[] = [];
+        const notManageableRows: NicknameAuditMemberRow[] = [];
+        const missingPlayerNameRows: NicknameAuditMemberRow[] = [];
+
+        for (const record of serviceRecords) {
+            const member = this.guild.members.cache.get(record.DiscordID);
+            if (!member) {
+                notInGuild++;
+                continue;
+            }
+            inGuild++;
+
+            const playerName = record.User?.bd_core?.Playername ?? null;
+            const desiredNick = buildDesiredNickname({
+                rankLabel: record.Rank,
+                playerName,
+                template: this.nicknameSync.nicknameTemplate,
+                rankAbbrevOverrides: this.nicknameSync.nicknameRankAbbrevOverrides,
+            });
+            const currentNickname = member.nickname ?? null;
+
+            if (desiredNick === null) {
+                missingPlayerName++;
+                if (missingPlayerNameRows.length < MISSING_NAME_SAMPLE_CAP) {
+                    missingPlayerNameRows.push({
+                        discordUserId: member.id,
+                        tag: member.user.tag,
+                        currentNickname,
+                        desiredNickname: null,
+                        status: "missing_player_name",
+                    });
+                }
+                continue;
+            }
+
+            if (nicknamesAreEqual(member.nickname, desiredNick)) {
+                match++;
+                continue;
+            }
+
+            const baseRow: NicknameAuditMemberRow = {
+                discordUserId: member.id,
+                tag: member.user.tag,
+                currentNickname,
+                desiredNickname: desiredNick,
+                status: "would_change",
+            };
+
+            if (member.id === this.guild.ownerId) {
+                ownerMismatch++;
+                ownerMismatchRows.push({ ...baseRow, status: "owner_mismatch" });
+                continue;
+            }
+            if (!member.manageable) {
+                notManageableMismatch++;
+                notManageableRows.push({ ...baseRow, status: "not_manageable_mismatch" });
+                continue;
+            }
+
+            wouldChange++;
+            wouldChangeRows.push(baseRow);
+        }
+
+        const anyIssue = wouldChange + missingPlayerName + ownerMismatch + notManageableMismatch > 0;
+        Logger.logEvent("NameCheck", "Nickname audit complete", {
+            totalRecords: serviceRecords.length,
+            notInGuild,
+            inGuild,
+            match,
+            wouldChange,
+            missingPlayerName,
+            ownerMismatch,
+            notManageableMismatch,
+            hasIssues: anyIssue,
+        });
+
+        return {
+            totalRecords: serviceRecords.length,
+            notInGuild,
+            inGuild,
+            match,
+            wouldChange,
+            missingPlayerName,
+            ownerMismatch,
+            notManageableMismatch,
+            wouldChangeRows,
+            ownerMismatchRows,
+            notManageableRows,
+            missingPlayerNameRows,
+        };
     }
 
     private async syncMemberRoles(
@@ -344,8 +528,12 @@ export class RoleSyncService {
 
         let nicknameChanged = false;
         let nicknameSyncFailed = false;
+        let nicknameApplySkipped = false;
+        let nicknameApplySkipReason: NicknameApplySkipReason | null = null;
         const nicknamePrevious: string | null = member.nickname ?? null;
         let nicknameNew: string | null = null;
+
+        const nicknameAuditReason = mode === "nicknames" ? "BD Malcom nickname sync" : "BD Malcom member sync";
 
         if (mode !== "roles") {
             const playerName = record.User?.bd_core?.Playername ?? null;
@@ -358,6 +546,9 @@ export class RoleSyncService {
 
             if (desiredNick !== null && !nicknamesAreEqual(member.nickname, desiredNick)) {
                 if (member.id === this.guild.ownerId) {
+                    nicknameNew = desiredNick;
+                    nicknameApplySkipped = true;
+                    nicknameApplySkipReason = "guild_owner";
                     console.log(`[RoleSync] Skipped nickname (guild owner): ${member.user.tag}`);
                     Logger.logEvent("MemberSync", `Nickname skipped (guild owner): ${member.user.tag}`, {
                         discordUserId: member.id,
@@ -365,6 +556,9 @@ export class RoleSyncService {
                         target: desiredNick,
                     });
                 } else if (!member.manageable) {
+                    nicknameNew = desiredNick;
+                    nicknameApplySkipped = true;
+                    nicknameApplySkipReason = "not_manageable";
                     console.warn(
                         `[RoleSync] Skipped nickname (member not manageable — role hierarchy?): ${member.user.tag} (target: ${desiredNick})`,
                     );
@@ -376,7 +570,7 @@ export class RoleSyncService {
                 } else {
                     nicknameNew = desiredNick;
                     try {
-                        await setGuildMemberNickname(member, desiredNick, "BD Malcom member sync");
+                        await setGuildMemberNickname(member, desiredNick, nicknameAuditReason);
                         nicknameChanged = true;
                         console.log(`[RoleSync] Set nickname for ${member.user.tag} → ${desiredNick}`);
                         Logger.logEvent("MemberSync", `Nickname updated: ${member.user.tag}`, {
@@ -413,6 +607,8 @@ export class RoleSyncService {
             rolesRemoved: resolveNames(toRemove),
             nicknameChanged,
             nicknameSyncFailed,
+            nicknameApplySkipped,
+            nicknameApplySkipReason,
             nicknamePrevious,
             nicknameNew,
         };

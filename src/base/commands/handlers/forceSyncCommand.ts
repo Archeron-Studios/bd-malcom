@@ -59,8 +59,11 @@ export async function handleForceMemberSync(
                 errors: result.errors,
                 nicknameErrors: result.nicknameErrors,
                 nickUpdated: result.memberResults.filter((m) => m.nicknameChanged).length,
+                nickSkippedBlocked: result.memberResults.filter((m) => m.nicknameApplySkipped).length,
                 roleRows: result.memberResults.filter((m) => m.rolesAdded.length || m.rolesRemoved.length).length,
             });
+
+            const nickSkippedBlocked = result.memberResults.filter((m) => m.nicknameApplySkipped).length;
 
             const summaryEmbed = new EmbedBuilder()
                 .setTitle(mode === "full" ? "Force sync complete" : mode === "roles" ? "Force role sync complete" : "Force nickname sync complete")
@@ -73,6 +76,11 @@ export async function handleForceMemberSync(
                     {
                         name: "Nicknames updated",
                         value: `${result.memberResults.filter((m) => m.nicknameChanged).length}`,
+                        inline: true,
+                    },
+                    {
+                        name: "Nickname skipped (blocked)",
+                        value: `${nickSkippedBlocked}`,
                         inline: true,
                     },
                     {

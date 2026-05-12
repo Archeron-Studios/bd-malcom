@@ -8,6 +8,7 @@ import { registerCommands } from "../commands/registerCommands.js";
 import { handleUploadPbo, handleSendPbo } from "../commands/handlers/uploadPboCommand.js";
 import { handleGetRoleId } from "../commands/handlers/getRoleIdCommand.js";
 import { handleForceMemberSync } from "../commands/handlers/forceSyncCommand.js";
+import { handleNameCheck } from "../commands/handlers/nameCheckCommand.js";
 import { postMemberSyncReport } from "../lib/memberSyncDiscordReport.js";
 import { handleMemberLeave } from "../commands/handlers/memberLeaveHandler.js";
 import { handleMainOp, handleFunOp, handleMainOpSignup, postMainOpToChannel, getNextMainOpPostTime, handleCheckNextMainPost } from "../commands/handlers/mainOpCommand.js";
@@ -135,6 +136,29 @@ export default class CustomClient extends Client implements ICustomClient {
                                 this.memberLeaveQueue = [];
                             }
                         },
+                    );
+                    break;
+                }
+                case "namecheck": {
+                    if (!this.config.features.roleSyncEnabled) {
+                        await interaction.reply({
+                            content: "Role sync is currently disabled in bot settings.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
+                        await interaction.reply({
+                            content: "You do not have permission to use this command.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
+                    await handleNameCheck(
+                        interaction,
+                        this.config.roleMappings,
+                        this.config.nicknameSync,
+                        this.config.channels.logs,
                     );
                     break;
                 }
@@ -752,6 +776,7 @@ export default class CustomClient extends Client implements ICustomClient {
                 errors: result.errors,
                 nicknameErrors: result.nicknameErrors,
                 nickUpdated: result.memberResults.filter((m) => m.nicknameChanged).length,
+                nickSkippedBlocked: result.memberResults.filter((m) => m.nicknameApplySkipped).length,
                 roleRows: result.memberResults.filter((m) => m.rolesAdded.length || m.rolesRemoved.length).length,
             });
 
