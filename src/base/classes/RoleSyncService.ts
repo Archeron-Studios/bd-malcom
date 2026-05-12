@@ -127,32 +127,6 @@ export function memberHadSyncReportableChanges(m: MemberSyncResult): boolean {
     );
 }
 
-export function formatMemberSyncReportBlock(m: MemberSyncResult): string {
-    const parts: string[] = [];
-    if (m.rolesAdded.length > 0) {
-        parts.push(`+ ${m.rolesAdded.join(", ")}`);
-    }
-    if (m.rolesRemoved.length > 0) {
-        parts.push(`- ${m.rolesRemoved.join(", ")}`);
-    }
-    if (m.nicknameChanged) {
-        const prev =
-            m.nicknamePrevious === null || m.nicknamePrevious === "" ? "(none)" : m.nicknamePrevious;
-        parts.push(`nickname: \`${prev}\` → \`${m.nicknameNew ?? ""}\``);
-    } else if (m.nicknameSyncFailed) {
-        parts.push(`nickname: failed to set (target: \`${m.nicknameNew ?? "?"}\`)`);
-    } else if (m.nicknameApplySkipped) {
-        const why =
-            m.nicknameApplySkipReason === "guild_owner"
-                ? "guild owner"
-                : m.nicknameApplySkipReason === "not_manageable"
-                  ? "not manageable (role order)"
-                  : "blocked";
-        parts.push(`nickname: skipped (${why}), target: \`${m.nicknameNew ?? "?"}\``);
-    }
-    return `<@${m.discordUserId}> has been updated:\n${parts.join("\n")}`;
-}
-
 export class RoleSyncService {
     private guild: Guild;
     private mappings: IRoleMappings;

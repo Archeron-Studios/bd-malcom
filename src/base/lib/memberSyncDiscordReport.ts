@@ -15,30 +15,6 @@ function nickLabel(s: string | null): string {
     return t === "" ? "(none)" : t;
 }
 
-/** Members with nickname outcome worth listing (change, failure, or blocked apply). */
-export function memberHadNicknameReportable(m: MemberSyncResult): boolean {
-    return m.nicknameChanged || m.nicknameSyncFailed || m.nicknameApplySkipped;
-}
-
-export function formatNicknameDiscordBlock(m: MemberSyncResult): string {
-    if (m.nicknameChanged) {
-        return `<@${m.discordUserId}> (${m.tag})\n**Before:** \`${nickLabel(m.nicknamePrevious)}\`\n**After:** \`${m.nicknameNew ?? ""}\``;
-    }
-    if (m.nicknameSyncFailed) {
-        return `<@${m.discordUserId}> (${m.tag})\n**Before:** \`${nickLabel(m.nicknamePrevious)}\`\n**Failed target:** \`${m.nicknameNew ?? "?"}\``;
-    }
-    if (m.nicknameApplySkipped) {
-        const why =
-            m.nicknameApplySkipReason === "guild_owner"
-                ? "Guild owner (bot cannot rename)"
-                : m.nicknameApplySkipReason === "not_manageable"
-                  ? "Not manageable (raise bot role above theirs)"
-                  : "Skipped";
-        return `<@${m.discordUserId}> (${m.tag})\n**Before:** \`${nickLabel(m.nicknamePrevious)}\`\n**Target:** \`${m.nicknameNew ?? "?"}\`\n**${why}**`;
-    }
-    return "";
-}
-
 export function memberHadRoleReportableChanges(m: MemberSyncResult): boolean {
     return m.rolesAdded.length > 0 || m.rolesRemoved.length > 0;
 }
@@ -57,11 +33,11 @@ export function formatRoleOnlyDiscordBlock(m: MemberSyncResult): string {
     return `<@${m.discordUserId}> (${m.tag})\n${parts.join("\n")}`;
 }
 
-const NICK_EMBED_CHUNK = 6;
 const ROLE_EMBED_CHUNK = 10;
 
 /**
- * Posts summary, skipped list, nickname detail embed(s), then role-only embed(s).
+ * Posts summary (including nickname counts only), skipped list, then role detail embed(s).
+ * Per-member nickname before/after is written to log files via {@link Logger} in RoleSyncService, not here.
  */
 export async function postMemberSyncReport(
     channel: TextChannel,
@@ -90,7 +66,9 @@ export async function postMemberSyncReport(
         .setTimestamp();
 
     if (options.syncModeLabel) {
-        summary.setFooter({ text: options.syncModeLabel });
+        summary.setFooter({ text: `${options.syncModeLabel} · Nickname before/after: see bot log file` });
+    } else {
+        summary.setFooter({ text: "Nickname before/after: see bot log file" });
     }
 
     await channel.send({ embeds: [summary] });
@@ -109,23 +87,6 @@ export async function postMemberSyncReport(
             .setFooter({ text: "Rank · site name · Discord mention" })
             .setTimestamp();
         await channel.send({ embeds: [skippedEmbed] });
-    }
-
-    const nickMembers = result.memberResults.filter(memberHadNicknameReportable);
-    if (nickMembers.length > 0) {
-        for (let i = 0; i < nickMembers.length; i += NICK_EMBED_CHUNK) {
-            const chunk = nickMembers.slice(i, i + NICK_EMBED_CHUNK);
-            const lines = chunk.map((m) => formatNicknameDiscordBlock(m)).filter((s) => s.length > 0);
-            const parts = Math.ceil(nickMembers.length / NICK_EMBED_CHUNK);
-            const title =
-                parts <= 1 ? "Nickname results" : `Nickname results — part ${Math.floor(i / NICK_EMBED_CHUNK) + 1}/${parts}`;
-            const embed = new EmbedBuilder()
-                .setTitle(title)
-                .setDescription(lines.join("\n\n"))
-                .setColor(0x5865f2)
-                .setTimestamp();
-            await channel.send({ embeds: [embed] });
-        }
     }
 
     const roleMembers = result.memberResults.filter(memberHadRoleReportableChanges);

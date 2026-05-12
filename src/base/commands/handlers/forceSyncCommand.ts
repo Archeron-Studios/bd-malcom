@@ -89,7 +89,7 @@ export async function handleForceMemberSync(
                         inline: true,
                     },
                 )
-                .setFooter({ text: footerLabelForMode(mode) })
+                .setFooter({ text: `${footerLabelForMode(mode)} · Nickname before/after: see bot log file` })
                 .setTimestamp();
 
             await interaction.editReply({ embeds: [summaryEmbed] });
