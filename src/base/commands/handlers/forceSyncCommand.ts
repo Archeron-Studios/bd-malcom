@@ -1,18 +1,34 @@
 import { ChatInputCommandInteraction, EmbedBuilder, MessageFlags, TextChannel } from "discord.js";
-import {
-    chunkSkippedMemberEmbedDescriptions,
-    formatMemberSyncReportBlock,
-    memberHadSyncReportableChanges,
-    RoleSyncService,
-} from "../../classes/RoleSyncService.js";
-import type { SyncResult } from "../../classes/RoleSyncService.js";
+import { Logger } from "../../classes/Logger.js";
+import type { MemberSyncMode } from "../../classes/RoleSyncService.js";
+import { RoleSyncService } from "../../classes/RoleSyncService.js";
 import type { INicknameSyncSettings, IRoleMappings } from "../../interfaces/iConfig.js";
+import { postMemberSyncReport } from "../../lib/memberSyncDiscordReport.js";
 
-export async function handleForceSync(
+function summaryTitleForMode(mode: MemberSyncMode): string {
+    if (mode === "roles") return "Role sync complete";
+    if (mode === "nicknames") return "Nickname sync complete";
+    return "Member sync complete";
+}
+
+function footerLabelForMode(mode: MemberSyncMode): string {
+    if (mode === "roles") return "Mode: roles only";
+    if (mode === "nicknames") return "Mode: nicknames only";
+    return "Mode: roles + nicknames";
+}
+
+function deferMessageForMode(mode: MemberSyncMode): string {
+    if (mode === "roles") return "Starting role-only sync… results will post here and in the logs channel when complete.";
+    if (mode === "nicknames") return "Starting nickname-only sync… results will post here and in the logs channel when complete.";
+    return "Starting full member sync (roles + nicknames)… results will post here and in the logs channel when complete.";
+}
+
+export async function handleForceMemberSync(
     interaction: ChatInputCommandInteraction,
     roleMappings: IRoleMappings,
     nicknameSync: INicknameSyncSettings,
     logsChannelId: string,
+    mode: MemberSyncMode,
     onSyncStart: () => void,
     onSyncEnd: () => void,
     processQueuedLeaves: () => Promise<void>,
@@ -25,28 +41,47 @@ export async function handleForceSync(
         return;
     }
 
-    await interaction.editReply("Starting role sync… results will be posted here and in the logs channel when complete.");
+    await interaction.editReply(deferMessageForMode(mode));
 
     onSyncStart();
 
     (async () => {
         try {
             const roleSync = new RoleSyncService(guild, roleMappings, nicknameSync);
-            const result = await roleSync.syncAllRoles();
+            const result = await roleSync.syncAllRoles(mode);
             console.log(
-                `[ForceSync] Complete — synced: ${result.synced}, skipped: ${result.skipped}, errors: ${result.errors}, nicknameErrors: ${result.nicknameErrors}`,
+                `[ForceSync] Complete [${mode}] — synced: ${result.synced}, skipped: ${result.skipped}, errors: ${result.errors}, nicknameErrors: ${result.nicknameErrors}`,
             );
 
+            Logger.logEvent("ForceSync", `Manual sync finished [${mode}]`, {
+                synced: result.synced,
+                skipped: result.skipped,
+                errors: result.errors,
+                nicknameErrors: result.nicknameErrors,
+                nickUpdated: result.memberResults.filter((m) => m.nicknameChanged).length,
+                roleRows: result.memberResults.filter((m) => m.rolesAdded.length || m.rolesRemoved.length).length,
+            });
+
             const summaryEmbed = new EmbedBuilder()
-                .setTitle("Force Sync Complete")
+                .setTitle(mode === "full" ? "Force sync complete" : mode === "roles" ? "Force role sync complete" : "Force nickname sync complete")
                 .setColor(result.errors > 0 || result.nicknameErrors > 0 ? 0xffa500 : 0x00ae86)
                 .addFields(
                     { name: "Synced", value: `${result.synced}`, inline: true },
                     { name: "Skipped", value: `${result.skipped}`, inline: true },
                     { name: "Errors", value: `${result.errors}`, inline: true },
                     { name: "Nickname errors", value: `${result.nicknameErrors}`, inline: true },
-                    { name: "Members Updated", value: `${result.memberResults.length}`, inline: true },
+                    {
+                        name: "Nicknames updated",
+                        value: `${result.memberResults.filter((m) => m.nicknameChanged).length}`,
+                        inline: true,
+                    },
+                    {
+                        name: "Members in detail",
+                        value: `${result.memberResults.length}`,
+                        inline: true,
+                    },
                 )
+                .setFooter({ text: footerLabelForMode(mode) })
                 .setTimestamp();
 
             await interaction.editReply({ embeds: [summaryEmbed] });
@@ -54,7 +89,10 @@ export async function handleForceSync(
             try {
                 const logsChannel = await interaction.client.channels.fetch(logsChannelId);
                 if (logsChannel instanceof TextChannel) {
-                    await postSyncReport(logsChannel, result);
+                    await postMemberSyncReport(logsChannel, result, {
+                        summaryTitle: summaryTitleForMode(mode),
+                        syncModeLabel: footerLabelForMode(mode),
+                    });
                 }
             } catch (err) {
                 console.error("[ForceSync] Failed to post to logs channel:", err);
@@ -74,52 +112,24 @@ export async function handleForceSync(
     })();
 }
 
-async function postSyncReport(channel: TextChannel, result: SyncResult): Promise<void> {
-    const summaryEmbed = new EmbedBuilder()
-        .setTitle("Role Sync Complete")
-        .setColor(result.errors > 0 || result.nicknameErrors > 0 ? 0xffa500 : 0x00ae86)
-        .addFields(
-            { name: "Synced", value: `${result.synced}`, inline: true },
-            { name: "Skipped", value: `${result.skipped}`, inline: true },
-            { name: "Errors", value: `${result.errors}`, inline: true },
-            { name: "Nickname errors", value: `${result.nicknameErrors}`, inline: true },
-            { name: "Members Updated", value: `${result.memberResults.length}`, inline: true },
-        )
-        .setTimestamp();
-
-    await channel.send({ embeds: [summaryEmbed] });
-
-    const skippedChunks = chunkSkippedMemberEmbedDescriptions(result.skippedMembers ?? []);
-    for (let i = 0; i < skippedChunks.length; i++) {
-        const chunkText = skippedChunks[i] ?? "";
-        const title =
-            skippedChunks.length === 1
-                ? "Skipped (not in guild)"
-                : `Skipped (not in guild) — part ${i + 1}/${skippedChunks.length}`;
-        const skippedEmbed = new EmbedBuilder()
-            .setTitle(title)
-            .setDescription(chunkText)
-            .setColor(0x95a5a6)
-            .setFooter({ text: "Rank · site name · Discord mention" })
-            .setTimestamp();
-        await channel.send({ embeds: [skippedEmbed] });
-    }
-
-    const membersWithChanges = result.memberResults.filter(memberHadSyncReportableChanges);
-
-    if (membersWithChanges.length === 0) return;
-
-    const chunkSize = 10;
-    for (let i = 0; i < membersWithChanges.length; i += chunkSize) {
-        const chunk = membersWithChanges.slice(i, i + chunkSize);
-        const lines = chunk.map((m) => formatMemberSyncReportBlock(m));
-
-        const embed = new EmbedBuilder()
-            .setTitle("Member sync updates")
-            .setDescription(lines.join("\n\n"))
-            .setColor(0x3498db)
-            .setTimestamp();
-
-        await channel.send({ embeds: [embed] });
-    }
+/** @deprecated Prefer {@link handleForceMemberSync} with explicit mode; this calls full sync. */
+export async function handleForceSync(
+    interaction: ChatInputCommandInteraction,
+    roleMappings: IRoleMappings,
+    nicknameSync: INicknameSyncSettings,
+    logsChannelId: string,
+    onSyncStart: () => void,
+    onSyncEnd: () => void,
+    processQueuedLeaves: () => Promise<void>,
+): Promise<void> {
+    return handleForceMemberSync(
+        interaction,
+        roleMappings,
+        nicknameSync,
+        logsChannelId,
+        "full",
+        onSyncStart,
+        onSyncEnd,
+        processQueuedLeaves,
+    );
 }

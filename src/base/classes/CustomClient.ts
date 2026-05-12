@@ -3,17 +3,12 @@ import type { Message, PartialMessage } from "discord.js";
 import type ICustomClient from "../interfaces/iCustomClient.js";
 import type { IConfig } from "../interfaces/iConfig.js";
 import { ConfigLoader } from "./ConfigLoader.js";
-import {
-    RoleSyncService,
-    chunkSkippedMemberEmbedDescriptions,
-    formatMemberSyncReportBlock,
-    memberHadSyncReportableChanges,
-} from "./RoleSyncService.js";
-import type { SyncResult } from "./RoleSyncService.js";
+import { RoleSyncService } from "./RoleSyncService.js";
 import { registerCommands } from "../commands/registerCommands.js";
 import { handleUploadPbo, handleSendPbo } from "../commands/handlers/uploadPboCommand.js";
 import { handleGetRoleId } from "../commands/handlers/getRoleIdCommand.js";
-import { handleForceSync } from "../commands/handlers/forceSyncCommand.js";
+import { handleForceMemberSync } from "../commands/handlers/forceSyncCommand.js";
+import { postMemberSyncReport } from "../lib/memberSyncDiscordReport.js";
 import { handleMemberLeave } from "../commands/handlers/memberLeaveHandler.js";
 import { handleMainOp, handleFunOp, handleMainOpSignup, postMainOpToChannel, getNextMainOpPostTime, handleCheckNextMainPost } from "../commands/handlers/mainOpCommand.js";
 import { Logger } from "./Logger.js";
@@ -95,6 +90,8 @@ export default class CustomClient extends Client implements ICustomClient {
                     await handleGetRoleId(interaction);
                     break;
                 case "forcesync":
+                case "forcerolesync":
+                case "forcenamesync": {
                     if (!this.config.features.roleSyncEnabled) {
                         await interaction.reply({
                             content: "Role sync is currently disabled in bot settings.",
@@ -104,22 +101,32 @@ export default class CustomClient extends Client implements ICustomClient {
                     }
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
                         await interaction.reply({
-                            content: "You do not have permission to use /forcesync.",
+                            content: "You do not have permission to use this sync command.",
                             flags: MessageFlags.Ephemeral,
                         });
                         break;
                     }
-                    await handleForceSync(
+                    const syncMode =
+                        interaction.commandName === "forcerolesync"
+                            ? "roles"
+                            : interaction.commandName === "forcenamesync"
+                              ? "nicknames"
+                              : "full";
+                    await handleForceMemberSync(
                         interaction,
                         this.config.roleMappings,
                         this.config.nicknameSync,
                         this.config.channels.logs,
-                        () => { this.isSyncing = true; },
-                        () => { this.isSyncing = false; },
+                        syncMode,
+                        () => {
+                            this.isSyncing = true;
+                        },
+                        () => {
+                            this.isSyncing = false;
+                        },
                         async () => {
                             if (this.memberLeaveQueue.length > 0) {
                                 console.log(`[ForceSync] Processing ${this.memberLeaveQueue.length} queued member leave event(s)`);
-                                // Use S2 channel for member leaves, fallback to hello channel
                                 const s2Channel = await this.getS2Channel();
                                 const targetChannel = s2Channel || await this.getHelloChannel();
                                 for (const member of this.memberLeaveQueue) {
@@ -127,9 +134,10 @@ export default class CustomClient extends Client implements ICustomClient {
                                 }
                                 this.memberLeaveQueue = [];
                             }
-                        }
+                        },
                     );
                     break;
+                }
                 case "uploadpbo":
                     if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
                         await interaction.reply({
@@ -735,11 +743,23 @@ export default class CustomClient extends Client implements ICustomClient {
             const roleSync = new RoleSyncService(guild, this.config.roleMappings, this.config.nicknameSync);
 
             console.log("[RoleSync] Starting role sync...");
-            const result = await roleSync.syncAllRoles();
+            const result = await roleSync.syncAllRoles("full");
             console.log(`[RoleSync] Complete — synced: ${result.synced}, skipped: ${result.skipped}, errors: ${result.errors}`);
 
+            Logger.logEvent("AutoSync", "Scheduled member sync finished", {
+                synced: result.synced,
+                skipped: result.skipped,
+                errors: result.errors,
+                nicknameErrors: result.nicknameErrors,
+                nickUpdated: result.memberResults.filter((m) => m.nicknameChanged).length,
+                roleRows: result.memberResults.filter((m) => m.rolesAdded.length || m.rolesRemoved.length).length,
+            });
+
             if (channel) {
-                await this.postSyncReport(channel, result);
+                await postMemberSyncReport(channel, result, {
+                    summaryTitle: "Member sync complete",
+                    syncModeLabel: "Mode: roles + nicknames (scheduled)",
+                });
             }
         } catch (err) {
             console.error("[RoleSync] Failed to run role sync:", err);
@@ -754,54 +774,4 @@ export default class CustomClient extends Client implements ICustomClient {
         }
     }
 
-    private async postSyncReport(channel: TextChannel, result: SyncResult): Promise<void> {
-        // Summary embed
-        const summaryEmbed = new EmbedBuilder()
-            .setTitle("Role Sync Complete")
-            .setColor(result.errors > 0 || result.nicknameErrors > 0 ? 0xffa500 : 0x00ae86)
-            .addFields(
-                { name: "Synced", value: `${result.synced}`, inline: true },
-                { name: "Skipped", value: `${result.skipped}`, inline: true },
-                { name: "Errors", value: `${result.errors}`, inline: true },
-                { name: "Nickname errors", value: `${result.nicknameErrors ?? 0}`, inline: true },
-                { name: "Members Updated", value: `${result.memberResults.length}`, inline: true },
-            )
-            .setTimestamp();
-
-        await channel.send({ embeds: [summaryEmbed] });
-
-        const skippedChunks = chunkSkippedMemberEmbedDescriptions(result.skippedMembers ?? []);
-        for (let i = 0; i < skippedChunks.length; i++) {
-            const chunkText = skippedChunks[i] ?? "";
-            const title =
-                skippedChunks.length === 1
-                    ? "Skipped (not in guild)"
-                    : `Skipped (not in guild) — part ${i + 1}/${skippedChunks.length}`;
-            const skippedEmbed = new EmbedBuilder()
-                .setTitle(title)
-                .setDescription(chunkText)
-                .setColor(0x95a5a6)
-                .setFooter({ text: "Rank · site name · Discord mention" })
-                .setTimestamp();
-            await channel.send({ embeds: [skippedEmbed] });
-        }
-
-        const membersWithChanges = result.memberResults.filter(memberHadSyncReportableChanges);
-
-        if (membersWithChanges.length === 0) return;
-
-        const chunkSize = 10;
-        for (let i = 0; i < membersWithChanges.length; i += chunkSize) {
-            const chunk = membersWithChanges.slice(i, i + chunkSize);
-            const lines = chunk.map((m) => formatMemberSyncReportBlock(m));
-
-            const embed = new EmbedBuilder()
-                .setTitle("Member sync updates")
-                .setDescription(lines.join("\n\n"))
-                .setColor(0x3498db)
-                .setTimestamp();
-
-            await channel.send({ embeds: [embed] });
-        }
-    }
 }

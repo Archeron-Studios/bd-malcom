@@ -12,7 +12,13 @@ function buildCommands(config: IConfig): JsonCommand[] {
             .setDescription("Generates a CSV of all server roles with their IDs"),
         new SlashCommandBuilder()
             .setName("forcesync")
-            .setDescription("Forces a role sync from the database for all members"),
+            .setDescription("Force full member sync: roles + nicknames from the database"),
+        new SlashCommandBuilder()
+            .setName("forcerolesync")
+            .setDescription("Force role sync only (no nickname changes)"),
+        new SlashCommandBuilder()
+            .setName("forcenamesync")
+            .setDescription("Force nickname sync only (no role changes)"),
         new SlashCommandBuilder()
             .setName("uploadpbo")
             .setDescription("Get instructions to upload a PBO file"),

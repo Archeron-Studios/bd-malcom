@@ -3,6 +3,10 @@ import type { IRoleMappings, INicknameSyncSettings } from "../interfaces/iConfig
 import { DEFAULT_NICKNAME_SYNC_SETTINGS } from "../interfaces/iConfig.js";
 import { buildDesiredNickname, nicknamesAreEqual } from "../lib/nicknameFormat.js";
 import prisma from "./Database.js";
+import { Logger } from "./Logger.js";
+
+/** What to apply during a member sync run. */
+export type MemberSyncMode = "full" | "roles" | "nicknames";
 
 function getErrorStatus(err: unknown): number | undefined {
     if (!err || typeof err !== "object") return undefined;
@@ -145,16 +149,18 @@ export class RoleSyncService {
         this.nicknameSync = nicknameSync ?? { ...DEFAULT_NICKNAME_SYNC_SETTINGS };
     }
 
-    async syncAllRoles(): Promise<SyncResult> {
-        console.log(`[RoleSync] Fetching all guild members...`);
+    async syncAllRoles(mode: MemberSyncMode = "full"): Promise<SyncResult> {
+        console.log(`[RoleSync] Fetching all guild members (mode=${mode})...`);
         await this.guild.members.fetch();
         console.log(`[RoleSync] Guild members cached.`);
 
-        const me = this.guild.members.me;
-        if (me && !me.permissions.has(PermissionFlagsBits.ManageNicknames)) {
-            console.warn(
-                "[RoleSync] This bot lacks ManageNicknames on this server — nickname sync will fail until permissions are fixed.",
-            );
+        if (mode !== "roles") {
+            const me = this.guild.members.me;
+            if (me && !me.permissions.has(PermissionFlagsBits.ManageNicknames)) {
+                console.warn(
+                    "[RoleSync] This bot lacks ManageNicknames on this server — nickname sync will fail until permissions are fixed.",
+                );
+            }
         }
 
         const serviceRecords = await prisma.bd_servicerecord.findMany({
@@ -216,7 +222,7 @@ export class RoleSyncService {
                         };
                     }
 
-                    const result = await this.syncMemberRoles(member, record);
+                    const result = await this.syncMemberRoles(member, record, mode);
                     return {
                         type: "synced" as const,
                         result,
@@ -250,6 +256,19 @@ export class RoleSyncService {
         }
 
         console.log(`[RoleSync] Processed ${serviceRecords.length} records in batches of ${BATCH_SIZE}`);
+
+        const nickUpdated = memberResults.filter((m) => m.nicknameChanged).length;
+        const roleRows = memberResults.filter((m) => m.rolesAdded.length > 0 || m.rolesRemoved.length > 0).length;
+        Logger.logEvent("MemberSync", `Sync run complete [mode=${mode}]`, {
+            synced,
+            skipped,
+            errors,
+            nicknameErrors,
+            nickUpdated,
+            roleRowsWithChanges: roleRows,
+            detailRows: memberResults.length,
+        });
+
         return { synced, skipped, errors, nicknameErrors, memberResults, skippedMembers };
     }
 
@@ -266,53 +285,59 @@ export class RoleSyncService {
                 bd_core: { Playername: string | null } | null;
             };
         },
+        mode: MemberSyncMode,
     ): Promise<MemberSyncResult> {
-        const desiredRoleIds = new Set<string>();
-        const addFromMapping = (map: Record<string, string | string[]>, key: string | null | undefined) => {
-            if (!key) return;
-            const value = map[key];
-            if (!value) return;
-            const roleIds = Array.isArray(value) ? value : [value];
-            for (const roleId of roleIds) {
+        let toAdd: string[] = [];
+        let toRemove: string[] = [];
+
+        if (mode !== "nicknames") {
+            const desiredRoleIds = new Set<string>();
+            const addFromMapping = (map: Record<string, string | string[]>, key: string | null | undefined) => {
+                if (!key) return;
+                const value = map[key];
+                if (!value) return;
+                const roleIds = Array.isArray(value) ? value : [value];
+                for (const roleId of roleIds) {
+                    if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
+                        desiredRoleIds.add(roleId);
+                    }
+                }
+            };
+
+            for (const roleId of this.mappings.defaultRoles ?? []) {
                 if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
                     desiredRoleIds.add(roleId);
                 }
             }
-        };
 
-        for (const roleId of this.mappings.defaultRoles ?? []) {
-            if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
-                desiredRoleIds.add(roleId);
+            addFromMapping(this.mappings.assignments, record.Assignment);
+            addFromMapping(this.mappings.ranks, record.Rank);
+            addFromMapping(this.mappings.mos, record.MOS);
+
+            for (const trained of record.trainedMOS) {
+                addFromMapping(this.mappings.trainedMOS, trained);
             }
-        }
 
-        addFromMapping(this.mappings.assignments, record.Assignment);
-        addFromMapping(this.mappings.ranks, record.Rank);
-        addFromMapping(this.mappings.mos, record.MOS);
+            const userRoles = record.User?.role ?? [];
+            for (const appRole of userRoles) {
+                addFromMapping(this.mappings.sshops, appRole);
+            }
 
-        for (const trained of record.trainedMOS) {
-            addFromMapping(this.mappings.trainedMOS, trained);
-        }
+            const managed = this.managedRoleIds;
+            const currentRoleIds = new Set(member.roles.cache.map((r) => r.id));
 
-        const userRoles = record.User?.role ?? [];
-        for (const appRole of userRoles) {
-            addFromMapping(this.mappings.sshops, appRole);
-        }
+            toAdd = [...desiredRoleIds].filter((id) => !currentRoleIds.has(id));
+            toRemove = [...managed].filter((id) => currentRoleIds.has(id) && !desiredRoleIds.has(id));
 
-        const managed = this.managedRoleIds;
-        const currentRoleIds = new Set(member.roles.cache.map((r) => r.id));
+            if (toAdd.length > 0) {
+                await member.roles.add(toAdd, "BD Malcom role sync");
+                console.log(`[RoleSync] Added ${toAdd.length} role(s) to ${member.user.tag}`);
+            }
 
-        const toAdd = [...desiredRoleIds].filter((id) => !currentRoleIds.has(id));
-        const toRemove = [...managed].filter((id) => currentRoleIds.has(id) && !desiredRoleIds.has(id));
-
-        if (toAdd.length > 0) {
-            await member.roles.add(toAdd, "BD Malcom role sync");
-            console.log(`[RoleSync] Added ${toAdd.length} role(s) to ${member.user.tag}`);
-        }
-
-        if (toRemove.length > 0) {
-            await member.roles.remove(toRemove, "BD Malcom role sync");
-            console.log(`[RoleSync] Removed ${toRemove.length} role(s) from ${member.user.tag}`);
+            if (toRemove.length > 0) {
+                await member.roles.remove(toRemove, "BD Malcom role sync");
+                console.log(`[RoleSync] Removed ${toRemove.length} role(s) from ${member.user.tag}`);
+            }
         }
 
         const resolveNames = (ids: string[]) => ids.map((id) => this.guild.roles.cache.get(id)?.name ?? id);
@@ -322,35 +347,61 @@ export class RoleSyncService {
         const nicknamePrevious: string | null = member.nickname ?? null;
         let nicknameNew: string | null = null;
 
-        const playerName = record.User?.bd_core?.Playername ?? null;
-        const desiredNick = buildDesiredNickname({
-            rankLabel: record.Rank,
-            playerName,
-            template: this.nicknameSync.nicknameTemplate,
-            rankAbbrevOverrides: this.nicknameSync.nicknameRankAbbrevOverrides,
-        });
+        if (mode !== "roles") {
+            const playerName = record.User?.bd_core?.Playername ?? null;
+            const desiredNick = buildDesiredNickname({
+                rankLabel: record.Rank,
+                playerName,
+                template: this.nicknameSync.nicknameTemplate,
+                rankAbbrevOverrides: this.nicknameSync.nicknameRankAbbrevOverrides,
+            });
 
-        if (desiredNick !== null && !nicknamesAreEqual(member.nickname, desiredNick)) {
-            if (member.id === this.guild.ownerId) {
-                console.log(`[RoleSync] Skipped nickname (guild owner): ${member.user.tag}`);
-            } else if (!member.manageable) {
-                console.warn(
-                    `[RoleSync] Skipped nickname (member not manageable — role hierarchy?): ${member.user.tag} (target: ${desiredNick})`,
-                );
-            } else {
-                nicknameNew = desiredNick;
-                try {
-                    await setGuildMemberNickname(member, desiredNick, "BD Malcom member sync");
-                    nicknameChanged = true;
-                    console.log(`[RoleSync] Set nickname for ${member.user.tag} → ${desiredNick}`);
-                } catch (err) {
-                    nicknameSyncFailed = true;
-                    const status = getErrorStatus(err);
-                    const code = err && typeof err === "object" && "code" in err ? (err as { code: unknown }).code : undefined;
-                    console.error(
-                        `[RoleSync] Failed to set nickname for ${member.user.tag} (status=${status ?? "?"}, code=${String(code)}):`,
-                        err,
+            if (desiredNick !== null && !nicknamesAreEqual(member.nickname, desiredNick)) {
+                if (member.id === this.guild.ownerId) {
+                    console.log(`[RoleSync] Skipped nickname (guild owner): ${member.user.tag}`);
+                    Logger.logEvent("MemberSync", `Nickname skipped (guild owner): ${member.user.tag}`, {
+                        discordUserId: member.id,
+                        before: nicknamePrevious ?? "",
+                        target: desiredNick,
+                    });
+                } else if (!member.manageable) {
+                    console.warn(
+                        `[RoleSync] Skipped nickname (member not manageable — role hierarchy?): ${member.user.tag} (target: ${desiredNick})`,
                     );
+                    Logger.logEvent("MemberSync", `Nickname skipped (not manageable): ${member.user.tag}`, {
+                        discordUserId: member.id,
+                        before: nicknamePrevious ?? "",
+                        target: desiredNick,
+                    });
+                } else {
+                    nicknameNew = desiredNick;
+                    try {
+                        await setGuildMemberNickname(member, desiredNick, "BD Malcom member sync");
+                        nicknameChanged = true;
+                        console.log(`[RoleSync] Set nickname for ${member.user.tag} → ${desiredNick}`);
+                        Logger.logEvent("MemberSync", `Nickname updated: ${member.user.tag}`, {
+                            discordUserId: member.id,
+                            before: nicknamePrevious ?? "",
+                            after: desiredNick,
+                        });
+                    } catch (err) {
+                        nicknameSyncFailed = true;
+                        const status = getErrorStatus(err);
+                        const code =
+                            err && typeof err === "object" && "code" in err ? (err as { code: unknown }).code : undefined;
+                        console.error(
+                            `[RoleSync] Failed to set nickname for ${member.user.tag} (status=${status ?? "?"}, code=${String(code)}):`,
+                            err,
+                        );
+                        Logger.logEvent("MemberSync", `Nickname FAILED: ${member.user.tag}`, {
+                            discordUserId: member.id,
+                            before: nicknamePrevious ?? "",
+                            target: desiredNick,
+                            status: status ?? null,
+                            code: code !== undefined ? String(code) : null,
+                        });
+                        Logger.logError("MemberSync", err);
+                    }
                 }
             }
         }
