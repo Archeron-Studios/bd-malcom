@@ -11,7 +11,18 @@ import { handleForceMemberSync } from "../commands/handlers/forceSyncCommand.js"
 import { handleNameCheck } from "../commands/handlers/nameCheckCommand.js";
 import { postMemberSyncReport } from "../lib/memberSyncDiscordReport.js";
 import { handleMemberLeave } from "../commands/handlers/memberLeaveHandler.js";
-import { handleMainOp, handleFunOp, handleMainOpSignup, postMainOpToChannel, getNextMainOpPostTime, handleCheckNextMainPost } from "../commands/handlers/mainOpCommand.js";
+import {
+    handleMainOp,
+    handleFunOp,
+    handleGameNight,
+    handleMainOpSignup,
+    handleMainOpLoaButton,
+    handleMainOpLoaModal,
+    postMainOpToChannel,
+    getNextScheduledMainOpPostTime,
+    handleCheckNextMainPost,
+    type SignupEntry,
+} from "../commands/handlers/mainOpCommand.js";
 import { Logger } from "./Logger.js";
 
 export default class CustomClient extends Client implements ICustomClient {
@@ -19,7 +30,7 @@ export default class CustomClient extends Client implements ICustomClient {
     private botIsFullyReady: boolean = false;
     private isSyncing: boolean = false;
     private memberLeaveQueue: Array<import("discord.js").GuildMember | import("discord.js").PartialGuildMember> = [];
-    private mainOpSignupStore: Map<string, Set<string>> = new Map<string, Set<string>>();
+    private mainOpSignupStore: Map<string, SignupEntry[]> = new Map<string, SignupEntry[]>();
     private mainOpScheduleTimeout: NodeJS.Timeout | null = null;
     private roleSyncInitialTimeout: ReturnType<typeof setTimeout> | null = null;
     private roleSyncIntervalHandle: ReturnType<typeof setInterval> | null = null;
@@ -72,7 +83,13 @@ export default class CustomClient extends Client implements ICustomClient {
 
         this.on("interactionCreate", async (interaction) => {
             if (interaction.isButton()) {
-                await handleMainOpSignup(interaction, this.mainOpSignupStore);
+                await handleMainOpSignup(interaction, this.mainOpSignupStore, this.config);
+                await handleMainOpLoaButton(interaction, this.config);
+                return;
+            }
+
+            if (interaction.isModalSubmit()) {
+                await handleMainOpLoaModal(interaction, this.mainOpSignupStore, this.config);
                 return;
             }
 
@@ -197,7 +214,7 @@ export default class CustomClient extends Client implements ICustomClient {
                         });
                         break;
                     }
-                    await handleMainOp(interaction, this.mainOpSignupStore);
+                    await handleMainOp(interaction, this.mainOpSignupStore, this.config);
                     break;
                 case "funop":
                     if (!this.config.features.operationCommandsEnabled) {
@@ -214,7 +231,24 @@ export default class CustomClient extends Client implements ICustomClient {
                         });
                         break;
                     }
-                    await handleFunOp(interaction, this.mainOpSignupStore);
+                    await handleFunOp(interaction, this.mainOpSignupStore, this.config);
+                    break;
+                case "gamenight":
+                    if (!this.config.features.operationCommandsEnabled) {
+                        await interaction.reply({
+                            content: "Operation commands are currently disabled in bot settings.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
+                        await interaction.reply({
+                            content: "You do not have permission to use /gamenight.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
+                    await handleGameNight(interaction, this.mainOpSignupStore, this.config);
                     break;
                 case "checknextmainpost":
                     if (!this.config.features.operationCommandsEnabled) {
@@ -692,6 +726,15 @@ export default class CustomClient extends Client implements ICustomClient {
         return this.getChannelById(this.config.channels.mainop, 'MainOp');
     }
 
+    async getAnnouncementsChannel(): Promise<TextChannel | null> {
+        const id = this.config.channels.announcements.trim() || this.config.channels.mainop.trim();
+        return this.getChannelById(id, 'Announcements');
+    }
+
+    async getLoaChannel(): Promise<TextChannel | null> {
+        return this.getChannelById(this.config.channels.loa, 'LOA');
+    }
+
     async getLogsChannel(): Promise<TextChannel | null> {
         return this.getChannelById(this.config.channels.logs, 'Logs');
     }
@@ -705,14 +748,16 @@ export default class CustomClient extends Client implements ICustomClient {
             console.log("[MainOpScheduler] Scheduled main op posts are disabled in bot settings.");
             return;
         }
-        const mainOpChannelId = this.config.channels.mainop;
-        if (!mainOpChannelId) {
-            console.log("[MainOpScheduler] CHANNEL_MAINOP not set. Skipping scheduled main op posts.");
-            return;
-        }
+        const scheduleNext = async () => {
+            const nextRun = await getNextScheduledMainOpPostTime(new Date());
+            if (!nextRun) {
+                console.log("[MainOpScheduler] No upcoming main/campaign op in calendar. Rechecking in 1 hour.");
+                this.mainOpScheduleTimeout = setTimeout(() => {
+                    void scheduleNext();
+                }, 60 * 60 * 1000);
+                return;
+            }
 
-        const scheduleNext = () => {
-            const nextRun = getNextMainOpPostTime(new Date());
             const delayMs = Math.max(1000, nextRun.getTime() - Date.now());
             console.log(`[MainOpScheduler] Next main op post scheduled for ${nextRun.toISOString()} (${delayMs}ms).`);
 
@@ -722,23 +767,35 @@ export default class CustomClient extends Client implements ICustomClient {
 
             this.mainOpScheduleTimeout = setTimeout(async () => {
                 await this.postScheduledMainOp();
-                scheduleNext();
+                await scheduleNext();
             }, delayMs);
         };
 
-        scheduleNext();
+        void scheduleNext();
     }
 
     private async postScheduledMainOp(): Promise<void> {
         try {
-            const mainOpChannel = await this.getMainOpChannel();
-            if (!mainOpChannel) {
-                console.warn("[MainOpScheduler] Could not resolve main op channel. Skipping this scheduled post.");
+            const announcementsChannel = await this.getAnnouncementsChannel();
+            if (!announcementsChannel) {
+                console.warn("[MainOpScheduler] Could not resolve announcements channel. Skipping this scheduled post.");
                 return;
             }
 
-            await postMainOpToChannel(mainOpChannel, this.mainOpSignupStore, "schedule");
-            console.log(`[MainOpScheduler] Main op signup posted to #${mainOpChannel.name}.`);
+            const result = await postMainOpToChannel(
+                announcementsChannel,
+                this.mainOpSignupStore,
+                this.config,
+                "schedule",
+            );
+
+            if (result.status === "posted") {
+                console.log(`[MainOpScheduler] Main op signup posted to #${announcementsChannel.name}.`);
+            } else if (result.status === "already_posted") {
+                console.log(`[MainOpScheduler] Signup post already exists (${result.messageUrl}).`);
+            } else if (result.status === "no_event") {
+                console.log("[MainOpScheduler] No upcoming main/campaign op to post.");
+            }
         } catch (err) {
             console.error("[MainOpScheduler] Failed to post scheduled main op signup:", err);
             Logger.logError("MainOpScheduler", err);

@@ -38,11 +38,14 @@ function defaultBotSettingsFromEnv(): IBotSettings {
             s4: process.env.CHANNEL_S4 ?? '',
             s5: process.env.CHANNEL_S5 ?? '',
             mainop: process.env.CHANNEL_MAINOP ?? '',
+            announcements: process.env.CHANNEL_ANNOUNCEMENTS ?? '',
+            loa: process.env.CHANNEL_LOA ?? '',
             logs: process.env.CHANNEL_LOGS ?? '',
         },
         permissions: {
             mainOpAdminRoleIds: parseCommaList(process.env.MAINOP_ADMIN_ROLE_IDS),
             zeusRequiredRoleIds: parseCommaList(process.env.ZEUS_REQUIRED_ROLE_IDS),
+            bdcMemberRoleId: process.env.BDC_MEMBER_ROLE_ID ?? '',
         },
         features: {
             operationCommandsEnabled: true,
@@ -222,11 +225,15 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
             s4: str('s4', ch),
             s5: str('s5', ch),
             mainop: str('mainop', ch),
+            announcements: str('announcements', ch),
+            loa: str('loa', ch),
             logs: str('logs', ch),
         },
         permissions: {
             mainOpAdminRoleIds: mainOp.map((id) => id.trim()).filter((id) => id.length > 0),
             zeusRequiredRoleIds: zeus.map((id) => id.trim()).filter((id) => id.length > 0),
+            bdcMemberRoleId:
+                typeof perm.bdcMemberRoleId === 'string' ? perm.bdcMemberRoleId.trim() : '',
         },
         features: {
             operationCommandsEnabled: featureFlag('operationCommandsEnabled', true),
@@ -308,6 +315,7 @@ export class ConfigLoader {
             permissions: {
                 mainOpAdminRoleIds: [...bot.permissions.mainOpAdminRoleIds],
                 zeusRequiredRoleIds: [...bot.permissions.zeusRequiredRoleIds],
+                bdcMemberRoleId: bot.permissions.bdcMemberRoleId,
             },
             features: {
                 operationCommandsEnabled: bot.features.operationCommandsEnabled,

@@ -9,11 +9,14 @@
     "s4": "",
     "s5": "",
     "mainop": "",
+    "announcements": "",
+    "loa": "",
     "logs": ""
   },
   "permissions": {
     "mainOpAdminRoleIds": [],
-    "zeusRequiredRoleIds": []
+    "zeusRequiredRoleIds": [],
+    "bdcMemberRoleId": ""
   },
   "features": {
     "operationCommandsEnabled": true,

@@ -58,11 +58,15 @@ export interface IBotSettings {
         s4: string;
         s5: string;
         mainop: string;
+        announcements: string;
+        loa: string;
         logs: string;
     };
     permissions: {
         mainOpAdminRoleIds: string[];
         zeusRequiredRoleIds: string[];
+        /** Black Dagger Company member role — required to submit per-op LOA. */
+        bdcMemberRoleId: string;
     };
     features: {
         operationCommandsEnabled: boolean;
@@ -89,11 +93,15 @@ export interface IConfig {
         s4: string;
         s5: string;
         mainop: string;
+        announcements: string;
+        loa: string;
         logs: string;
     };
     permissions: {
         mainOpAdminRoleIds: string[];
         zeusRequiredRoleIds: string[];
+        /** Black Dagger Company member role — required to submit per-op LOA. */
+        bdcMemberRoleId: string;
     };
     features: {
         operationCommandsEnabled: boolean;

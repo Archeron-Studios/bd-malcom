@@ -47,24 +47,21 @@ function buildCommands(config: IConfig): JsonCommand[] {
             .setDescription("Create a main operation signup embed"),
         new SlashCommandBuilder()
             .setName("funop")
-            .setDescription("Create a fun operation signup embed")
-            .addStringOption(option =>
-                option
-                    .setName("title")
-                    .setDescription("Title for the fun op")
-                    .setRequired(true)
+            .setDescription("Create a fun operation signup embed from the calendar"),
+        new SlashCommandBuilder()
+            .setName("gamenight")
+            .setDescription("Create a game night attendance post (manual details)")
+            .addStringOption((option) =>
+                option.setName("title").setDescription("Title for the game night").setRequired(true),
             )
-            .addStringOption(option =>
-                option
-                    .setName("description")
-                    .setDescription("Description for the fun op")
-                    .setRequired(true)
+            .addStringOption((option) =>
+                option.setName("description").setDescription("Description").setRequired(true),
             )
-            .addStringOption(option =>
+            .addStringOption((option) =>
                 option
                     .setName("time_est")
-                    .setDescription("Fun op time in EST (example: Saturday 7:30 PM EST)")
-                    .setRequired(true)
+                    .setDescription("Time in EST (example: Saturday 7:30 PM EST)")
+                    .setRequired(true),
             ),
         new SlashCommandBuilder()
             .setName("checknextmainpost")

@@ -32,6 +32,13 @@ The admin web UI (`Settings` tab) updates those values via `/api/settings`.
 - `/uploadpbo`
 - `/sendpbo`
 - `/funop`
+- `/gamenight`
+
+### Operation alerts
+- Signup posts go to `channels.announcements` (falls back to `channels.mainop` if empty).
+- Scheduled main op posts fire **12 hours before** the next campaign/side op `startUtc`.
+- Per-op LOA uses `channels.loa` and requires `permissions.bdcMemberRoleId`.
+- LOA records are stored in `bd_op_loa` (not `bd_f_eloa`, which is for extended LOA).
 
 ### No role gate in current code
 - `/getroleid`

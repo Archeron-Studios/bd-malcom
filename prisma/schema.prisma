@@ -111,6 +111,7 @@ model User {
   bd_memberawards                                    bd_memberawards[]
   bd_op_attendance_bd_op_attendance_markedByIdToUser bd_op_attendance[] @relation("bd_op_attendance_markedByIdToUser")
   bd_op_attendance_bd_op_attendance_userIdToUser     bd_op_attendance[] @relation("bd_op_attendance_userIdToUser")
+  bd_op_loa                                          bd_op_loa[]
   bd_op_event_bd_op_event_secondaryZeusIdToUser      bd_op_event[]      @relation("bd_op_event_secondaryZeusIdToUser")
   bd_op_event_bd_op_event_zeusIdToUser               bd_op_event[]      @relation("bd_op_event_zeusIdToUser")
   bd_profileLogs                                     bd_profileLogs[]
@@ -332,6 +333,7 @@ model bd_op_event {
   tourId                                 String?
   category                               OpEventCategory    @default(ARMA_OP)
   bd_op_attendance                       bd_op_attendance[]
+  bd_op_loa                              bd_op_loa[]
   bd_campaign                            bd_campaign?       @relation(fields: [campaignId], references: [id])
   User_bd_op_event_secondaryZeusIdToUser User?              @relation("bd_op_event_secondaryZeusIdToUser", fields: [secondaryZeusId], references: [id])
   bd_tour                                bd_tour?           @relation(fields: [tourId], references: [id])
@@ -345,6 +347,22 @@ model bd_op_event {
   @@index([tourId])
   @@index([tourId, startUtc])
   @@index([zeusId])
+}
+
+model bd_op_loa {
+  id                  String      @id @default(cuid())
+  opEventId           String
+  userId              String
+  playerName          String?
+  reason              String
+  discordLoaMessageId String?
+  createdAt           DateTime    @default(now()) @db.Timestamptz(6)
+  bd_op_event         bd_op_event @relation(fields: [opEventId], references: [id], onDelete: Cascade)
+  User                User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([opEventId, userId])
+  @@index([opEventId])
+  @@index([userId])
 }
 
 model bd_profileLogs {

@@ -364,7 +364,9 @@
             <div><label for="ch_s3">S3</label><input type="text" id="ch_s3" data-ch="s3" /></div>
             <div><label for="ch_s4">S4</label><input type="text" id="ch_s4" data-ch="s4" /></div>
             <div><label for="ch_s5">S5</label><input type="text" id="ch_s5" data-ch="s5" /></div>
-            <div><label for="ch_mainop">Main op</label><input type="text" id="ch_mainop" data-ch="mainop" /></div>
+            <div><label for="ch_mainop">Main op (legacy)</label><input type="text" id="ch_mainop" data-ch="mainop" /></div>
+            <div><label for="ch_announcements">Announcements (signup posts)</label><input type="text" id="ch_announcements" data-ch="announcements" /></div>
+            <div><label for="ch_loa">LOA</label><input type="text" id="ch_loa" data-ch="loa" /></div>
             <div><label for="ch_logs">Logs channel</label><input type="text" id="ch_logs" data-ch="logs" /></div>
           </div>
         </div>
@@ -379,8 +381,12 @@
               <textarea id="mainOpAdminRoleIds"></textarea>
             </div>
             <div>
-              <label for="zeusRequiredRoleIds">Zeus / PBO (comma or newline)</label>
+              <label for="zeusRequiredRoleIds">Zeus / PBO / fun op / game night (comma or newline)</label>
               <textarea id="zeusRequiredRoleIds"></textarea>
+            </div>
+            <div>
+              <label for="bdcMemberRoleId">BDC member role (LOA eligibility)</label>
+              <input type="text" id="bdcMemberRoleId" />
             </div>
           </div>
         </div>
@@ -390,7 +396,7 @@
         <summary>Feature toggles</summary>
         <div class="inner">
           <div class="row cols-2">
-            <label class="chk"><input type="checkbox" id="feature_operationCommandsEnabled" /> Enable operation commands (`/mainop`, `/funop`, `/checknextmainpost`)</label>
+            <label class="chk"><input type="checkbox" id="feature_operationCommandsEnabled" /> Enable operation commands (`/mainop`, `/funop`, `/gamenight`, `/checknextmainpost`)</label>
             <label class="chk"><input type="checkbox" id="feature_scheduledMainOpPostsEnabled" /> Enable scheduled main op posts</label>
             <label class="chk"><input type="checkbox" id="feature_roleSyncEnabled" /> Enable role sync system (`/forcesync`, `/forcerolesync`, `/forcenamesync`, `/namecheck`, + auto sync)</label>
             <label class="chk"><input type="checkbox" id="feature_autoRoleSyncEnabled" /> Enable automatic role sync timer</label>
@@ -850,12 +856,14 @@
     function fillForm(data) {
       $('helloChannelId').value = data.helloChannelId || '';
       $('pboUploadDir').value = data.pboUploadDir || '';
-      ['s1','s2','s3','s4','s5','mainop','logs'].forEach((k) => {
+      ['s1','s2','s3','s4','s5','mainop','announcements','loa','logs'].forEach((k) => {
         const el = document.querySelector('[data-ch="' + k + '"]');
         if (el) el.value = (data.channels && data.channels[k]) || '';
       });
       $('mainOpAdminRoleIds').value = (data.permissions && data.permissions.mainOpAdminRoleIds || []).join('\n');
       $('zeusRequiredRoleIds').value = (data.permissions && data.permissions.zeusRequiredRoleIds || []).join('\n');
+      const bdc = $('bdcMemberRoleId');
+      if (bdc) bdc.value = (data.permissions && data.permissions.bdcMemberRoleId) || '';
       const rs = $('roleAutoSyncIntervalMinutes');
       if (rs) {
         rs.value = String(
@@ -924,11 +932,14 @@
           s4: $('ch_s4').value.trim(),
           s5: $('ch_s5').value.trim(),
           mainop: $('ch_mainop').value.trim(),
+          announcements: $('ch_announcements').value.trim(),
+          loa: $('ch_loa').value.trim(),
           logs: $('ch_logs').value.trim(),
         },
         permissions: {
           mainOpAdminRoleIds: parseIdList($('mainOpAdminRoleIds').value),
           zeusRequiredRoleIds: parseIdList($('zeusRequiredRoleIds').value),
+          bdcMemberRoleId: $('bdcMemberRoleId').value.trim(),
         },
         features: {
           operationCommandsEnabled: $('feature_operationCommandsEnabled').checked,
