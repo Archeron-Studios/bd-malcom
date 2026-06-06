@@ -8,7 +8,7 @@
   "main": "dist/index.js",
   "scripts": {
     "clean": "del /s /q dist",
-    "build": "tsc --build",
+    "build": "npm run clean && tsc --build",
     "start": "npm run clean && npm run build && node dist/index.js",
     "startNoClean": "npm run build && node dist/index.js",
     "migrate:deploy": "node scripts/prisma-with-direct-url.mjs migrate deploy",
