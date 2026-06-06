@@ -78,6 +78,9 @@ function buildCommands(config: IConfig): JsonCommand[] {
                         { name: "All ended operations", value: "ended" },
                     ),
             ),
+        new SlashCommandBuilder()
+            .setName("resetannouncement")
+            .setDescription("Reset the current signup announcement — clears roster, LOAs, reopens signups"),
     );
 
     return commands;

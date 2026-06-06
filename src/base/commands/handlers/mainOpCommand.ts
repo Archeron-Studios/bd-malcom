@@ -1643,6 +1643,180 @@ export async function clearOpSignupsForEvent(
     return { deletedCount: deleted.count, messageRefreshed };
 }
 
+export interface ResetSignupAnnouncementResult {
+    signupsDeleted: number;
+    loasDeleted: number;
+    announcementReset: boolean;
+    signupsReopened: boolean;
+    loaBoardCleared: boolean;
+}
+
+export async function resetSignupAnnouncementForEvent(
+    opEventId: string,
+    signupStore: SignupStore,
+    guild: Guild,
+    config: IConfig,
+): Promise<ResetSignupAnnouncementResult> {
+    const signupsDeleted = await prisma.bd_op_signup.deleteMany({ where: { opEventId } });
+    const loasDeleted = await prisma.bd_op_loa.deleteMany({ where: { opEventId } });
+
+    const event = await prisma.bd_op_event.findUnique({
+        where: { id: opEventId },
+        select: {
+            discordSignupMessageId: true,
+            discordLoaBoardMessageId: true,
+            ...opEventSelect,
+        },
+    });
+
+    let loaBoardCleared = false;
+    const loaBoardMessageId = event?.discordLoaBoardMessageId?.trim();
+    const loaChannelId = config.channels.loa.trim();
+    if (loaBoardMessageId && loaChannelId) {
+        const loaChannel = await guild.channels.fetch(loaChannelId).catch(() => null);
+        if (loaChannel instanceof TextChannel) {
+            await loaChannel.messages.delete(loaBoardMessageId).catch(() => undefined);
+            loaBoardCleared = true;
+        }
+    }
+
+    await prisma.bd_op_event.update({
+        where: { id: opEventId },
+        data: { discordLoaBoardMessageId: null },
+    });
+
+    const messageId = event?.discordSignupMessageId?.trim();
+    if (!messageId) {
+        Logger.logEvent("MainOp", "Reset signup announcement (no linked message)", {
+            opEventId,
+            signupsDeleted: signupsDeleted.count,
+            loasDeleted: loasDeleted.count,
+        });
+        return {
+            signupsDeleted: signupsDeleted.count,
+            loasDeleted: loasDeleted.count,
+            announcementReset: false,
+            signupsReopened: false,
+            loaBoardCleared,
+        };
+    }
+
+    signupStore.set(messageId, []);
+
+    const existingTimeout = mainOpSignupTimeoutStore.get(messageId);
+    if (existingTimeout) {
+        clearTimeout(existingTimeout);
+        mainOpSignupTimeoutStore.delete(messageId);
+    }
+
+    const expiresAt = Date.now() + MAINOP_SIGNUP_DURATION_MS;
+    mainOpSignupExpiryStore.set(messageId, expiresAt);
+
+    const postContext = (await ensurePostContextForMessage(messageId)) ?? postContextFromMainEvent(event!);
+    signupPostContextStore.set(messageId, { ...postContext, signupClosesAt: expiresAt });
+
+    const channelId = resolveAnnouncementsChannelId(config);
+    let announcementReset = false;
+    let signupsReopened = false;
+
+    if (channelId) {
+        const channel = await guild.channels.fetch(channelId).catch(() => null);
+        if (channel instanceof TextChannel) {
+            const message = await channel.messages.fetch(messageId).catch(() => null);
+            if (message) {
+                const calendarEvent: OpEventSnapshot = {
+                    id: event!.id,
+                    title: event!.title,
+                    description: event!.description,
+                    startUtc: event!.startUtc,
+                    endUtc: event!.endUtc,
+                    opType: event!.opType,
+                    zeusName: event!.zeusName,
+                    secondaryZeusName: event!.secondaryZeusName,
+                    opImageUrl: event!.opImageUrl,
+                };
+                scheduleMainOpLock(message, expiresAt, signupStore, guild, config, calendarEvent);
+                await refreshSignupAnnouncementMessage(message, messageId, signupStore, guild, config);
+                announcementReset = true;
+                signupsReopened = true;
+            } else {
+                await prisma.bd_op_event.update({
+                    where: { id: opEventId },
+                    data: { discordSignupMessageId: null },
+                });
+                opEventPostedMessageStore.delete(opEventId);
+                mainOpSignupExpiryStore.delete(messageId);
+                signupPostContextStore.delete(messageId);
+            }
+        }
+    }
+
+    Logger.logEvent("MainOp", "Reset signup announcement", {
+        opEventId,
+        messageId,
+        signupsDeleted: signupsDeleted.count,
+        loasDeleted: loasDeleted.count,
+        announcementReset,
+        signupsReopened,
+        loaBoardCleared,
+    });
+
+    return {
+        signupsDeleted: signupsDeleted.count,
+        loasDeleted: loasDeleted.count,
+        announcementReset,
+        signupsReopened,
+        loaBoardCleared,
+    };
+}
+
+export async function handleResetAnnouncement(
+    interaction: ChatInputCommandInteraction,
+    signupStore: SignupStore,
+    config: IConfig,
+): Promise<void> {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const guild = interaction.guild;
+    if (!guild) {
+        await interaction.editReply("This command can only be used in a server.");
+        return;
+    }
+
+    try {
+        const event = await getActiveOrUpcomingMainOpEvent();
+        if (!event) {
+            await interaction.editReply("No active or upcoming main/campaign operation found.");
+            return;
+        }
+
+        const result = await resetSignupAnnouncementForEvent(event.id, signupStore, guild, config);
+
+        if (!result.announcementReset) {
+            await interaction.editReply(
+                `Cleared **${result.signupsDeleted}** signup(s) and **${result.loasDeleted}** LOA(s) for **${event.title}**, but no announcement message was found. Run \`/mainop\` to post a fresh signup embed.`,
+            );
+            return;
+        }
+
+        const parts = [
+            `Reset **${event.title}** announcement.`,
+            `Removed **${result.signupsDeleted}** signup(s) and **${result.loasDeleted}** LOA(s).`,
+        ];
+        if (result.signupsReopened) {
+            parts.push("Signups are open again for 12 hours.");
+        }
+        if (result.loaBoardCleared) {
+            parts.push("LOA board cleared.");
+        }
+
+        await interaction.editReply(parts.join(" "));
+    } catch (err) {
+        Logger.logError("ResetAnnouncement", err);
+        await interaction.editReply("Failed to reset the signup announcement.");
+    }
+}
+
 export async function handleClearSignups(
     interaction: ChatInputCommandInteraction,
     signupStore: SignupStore,

@@ -23,6 +23,7 @@ import {
     getNextScheduledMainOpPostTime,
     handleCheckNextMainPost,
     handleClearSignups,
+    handleResetAnnouncement,
     purgeEndedOpSignups,
     type SignupEntry,
 } from "../commands/handlers/mainOpCommand.js";
@@ -282,6 +283,23 @@ export default class CustomClient extends Client implements ICustomClient {
                         break;
                     }
                     await handleClearSignups(interaction, this.mainOpSignupStore, this.config);
+                    break;
+                case "resetannouncement":
+                    if (!this.config.features.operationCommandsEnabled) {
+                        await interaction.reply({
+                            content: "Operation commands are currently disabled in bot settings.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
+                        await interaction.reply({
+                            content: "You do not have permission to use /resetannouncement.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
+                    await handleResetAnnouncement(interaction, this.mainOpSignupStore, this.config);
                     break;
             }
         });
