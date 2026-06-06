@@ -1,6 +1,6 @@
 import { config } from 'dotenv';
 import type { IConfig, IRoleMappings, IBotSettings, INicknameSyncSettings } from '../interfaces/iConfig.js';
-import { DEFAULT_NICKNAME_SYNC_SETTINGS } from '../interfaces/iConfig.js';
+import { DEFAULT_NICKNAME_SYNC_SETTINGS, DEFAULT_OP_IMAGE_URL } from '../interfaces/iConfig.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 config();
@@ -54,6 +54,9 @@ function defaultBotSettingsFromEnv(): IBotSettings {
             scheduledMainOpPostsEnabled: true,
         },
         nicknameSync: { ...DEFAULT_NICKNAME_SYNC_SETTINGS },
+        operations: {
+            defaultOpImageUrl: process.env.DEFAULT_OP_IMAGE_URL?.trim() || DEFAULT_OP_IMAGE_URL,
+        },
     };
 }
 
@@ -173,6 +176,15 @@ function parseNicknameSync(raw: unknown): INicknameSyncSettings {
     };
 }
 
+function parseOperations(raw: unknown): IBotSettings['operations'] {
+    const fallback = { defaultOpImageUrl: DEFAULT_OP_IMAGE_URL };
+    if (!isRecord(raw)) return fallback;
+    const url = typeof raw.defaultOpImageUrl === 'string' ? raw.defaultOpImageUrl.trim() : '';
+    return {
+        defaultOpImageUrl: url || DEFAULT_OP_IMAGE_URL,
+    };
+}
+
 function parseBotSettingsJson(raw: unknown): IBotSettings {
     if (!isRecord(raw)) {
         throw new Error('botSettings.json must be a JSON object');
@@ -242,6 +254,7 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
             scheduledMainOpPostsEnabled: featureFlag('scheduledMainOpPostsEnabled', true),
         },
         nicknameSync: parseNicknameSync(raw.nicknameSync),
+        operations: parseOperations(raw.operations),
     };
 }
 
@@ -326,6 +339,9 @@ export class ConfigLoader {
             nicknameSync: {
                 nicknameTemplate: bot.nicknameSync.nicknameTemplate,
                 nicknameRankAbbrevOverrides: { ...bot.nicknameSync.nicknameRankAbbrevOverrides },
+            },
+            operations: {
+                defaultOpImageUrl: bot.operations.defaultOpImageUrl,
             },
             roleMappings: this.loadRoleMappings(),
         };

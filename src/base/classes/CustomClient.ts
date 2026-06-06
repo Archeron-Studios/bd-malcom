@@ -18,6 +18,7 @@ import {
     handleMainOpSignup,
     handleMainOpLoaButton,
     handleMainOpLoaModal,
+    handleMainOpUnLoaButton,
     postMainOpToChannel,
     getNextScheduledMainOpPostTime,
     handleCheckNextMainPost,
@@ -85,6 +86,7 @@ export default class CustomClient extends Client implements ICustomClient {
             if (interaction.isButton()) {
                 await handleMainOpSignup(interaction, this.mainOpSignupStore, this.config);
                 await handleMainOpLoaButton(interaction, this.config);
+                await handleMainOpUnLoaButton(interaction, this.mainOpSignupStore, this.config);
                 return;
             }
 

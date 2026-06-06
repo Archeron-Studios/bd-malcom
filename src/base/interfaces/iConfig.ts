@@ -42,6 +42,9 @@ export const DEFAULT_NICKNAME_SYNC_SETTINGS: INicknameSyncSettings = {
     nicknameRankAbbrevOverrides: {},
 };
 
+export const DEFAULT_OP_IMAGE_URL =
+    "https://files.edgestore.dev/ud9fzpj1ob8g1pdp/BDImages/_public/christmas.png";
+
 /** Persisted in `data/botSettings.json` — safe to edit via admin UI (no Discord token). */
 export interface IBotSettings {
     /**
@@ -75,6 +78,9 @@ export interface IBotSettings {
         scheduledMainOpPostsEnabled: boolean;
     };
     nicknameSync: INicknameSyncSettings;
+    operations: {
+        defaultOpImageUrl: string;
+    };
 }
 
 export interface IConfig {
@@ -110,4 +116,7 @@ export interface IConfig {
         scheduledMainOpPostsEnabled: boolean;
     };
     nicknameSync: INicknameSyncSettings;
+    operations: {
+        defaultOpImageUrl: string;
+    };
 }

@@ -393,6 +393,21 @@
       </details>
 
       <details class="adv" open>
+        <summary>Operation alerts</summary>
+        <div class="inner">
+          <div class="row">
+            <div style="flex:1;min-width:min(100%,24rem);">
+              <label for="defaultOpImageUrl">Default op embed image URL</label>
+              <input type="url" id="defaultOpImageUrl" spellcheck="false" style="width:100%;max-width:42rem;" />
+              <p class="hint" style="margin-bottom:0">
+                Used when a calendar event has no <code>opImageUrl</code>. Must be a public HTTP(S) URL.
+              </p>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="adv" open>
         <summary>Feature toggles</summary>
         <div class="inner">
           <div class="row cols-2">
@@ -890,6 +905,11 @@
         const o = ns.nicknameRankAbbrevOverrides && typeof ns.nicknameRankAbbrevOverrides === 'object' ? ns.nicknameRankAbbrevOverrides : {};
         njo.value = JSON.stringify(o, null, 2);
       }
+      const ops = data.operations || {};
+      const defaultOpImageUrlEl = $('defaultOpImageUrl');
+      if (defaultOpImageUrlEl) {
+        defaultOpImageUrlEl.value = typeof ops.defaultOpImageUrl === 'string' ? ops.defaultOpImageUrl : '';
+      }
     }
 
     function readForm() {
@@ -950,6 +970,9 @@
         nicknameSync: {
           nicknameTemplate,
           nicknameRankAbbrevOverrides,
+        },
+        operations: {
+          defaultOpImageUrl: $('defaultOpImageUrl') ? $('defaultOpImageUrl').value.trim() : '',
         },
       };
     }

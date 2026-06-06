@@ -35,5 +35,8 @@
   "nicknameSync": {
     "nicknameTemplate": "{rankAbbr}. {playerName}",
     "nicknameRankAbbrevOverrides": {}
+  },
+  "operations": {
+    "defaultOpImageUrl": "https://files.edgestore.dev/ud9fzpj1ob8g1pdp/BDImages/_public/christmas.png"
   }
 }
