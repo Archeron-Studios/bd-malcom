@@ -296,6 +296,145 @@ function loaOperationLabel(opType: OpType): string {
     return opType === OpType.CAMPAIGN ? "Campaign Operation" : "Main Operation";
 }
 
+interface LoaBoardEntry {
+    playerName: string;
+    reason: string;
+    assignment: string;
+    createdAt: Date;
+}
+
+function assignmentSortKey(assignment: string): number {
+    const squad = mapAssignmentToSquad(assignment);
+    const idx = squadMappings.squadOrder.indexOf(squad);
+    return idx >= 0 ? idx : squadMappings.squadOrder.length;
+}
+
+function formatLoaBoardLine(entry: LoaBoardEntry): string {
+    const truncatedReason = entry.reason.length > 240 ? `${entry.reason.slice(0, 237)}…` : entry.reason;
+    return `> **${entry.playerName}** — ${truncatedReason}`;
+}
+
+function joinLoaBoardLines(lines: string[], maxLen = 1024): string {
+    const parts: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]!;
+        const candidate = parts.length > 0 ? `${parts.join("\n")}\n${line}` : line;
+        if (candidate.length > maxLen) {
+            const omitted = lines.length - i;
+            if (parts.length > 0) {
+                parts.push(`> _…and ${omitted} more_`);
+            } else {
+                parts.push(line.slice(0, maxLen - 1));
+            }
+            break;
+        }
+        parts.push(line);
+    }
+    return parts.join("\n");
+}
+
+async function fetchLoaBoardEntries(opEventId: string): Promise<LoaBoardEntry[]> {
+    const loas = await prisma.bd_op_loa.findMany({
+        where: { opEventId },
+        orderBy: { createdAt: "asc" },
+        include: {
+            User: {
+                include: { bd_servicerecord: true },
+            },
+        },
+    });
+
+    return loas.map((loa) => ({
+        playerName: loa.playerName?.trim() || "Unknown",
+        reason: loa.reason,
+        assignment: loa.User?.bd_servicerecord?.Assignment?.trim() || "Unslotted",
+        createdAt: loa.createdAt,
+    }));
+}
+
+async function buildLoaBoardEmbed(
+    calendarEvent: OpEventSnapshot,
+    opEventId: string,
+    guild: Guild,
+    roleMappings: IRoleMappings,
+): Promise<EmbedBuilder> {
+    const entries = await fetchLoaBoardEntries(opEventId);
+    const grouped = new Map<string, LoaBoardEntry[]>();
+
+    for (const entry of entries) {
+        const bucket = grouped.get(entry.assignment) ?? [];
+        bucket.push(entry);
+        grouped.set(entry.assignment, bucket);
+    }
+
+    const sortedAssignments = [...grouped.keys()].sort((a, b) => assignmentSortKey(a) - assignmentSortKey(b));
+    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings);
+
+    const embed = new EmbedBuilder()
+        .setTitle(`${loaOperationLabel(calendarEvent.opType)} LOAs | ${calendarEvent.title}`)
+        .setDescription(
+            `${buildDiscordTimestamp(calendarEvent.startUtc)} (${buildDiscordRelativeTimestamp(calendarEvent.startUtc)})`,
+        )
+        .setColor(0xe74c3c)
+        .setFooter({ text: `Total LOAs: ${entries.length}` })
+        .setTimestamp();
+
+    if (entries.length === 0) {
+        embed.addFields({ name: "Status", value: "No LOAs submitted yet.", inline: false });
+        return embed;
+    }
+
+    for (const assignment of sortedAssignments) {
+        const members = grouped.get(assignment) ?? [];
+        const lines = members.map(formatLoaBoardLine);
+        const squadName = mapAssignmentToSquad(assignment);
+        const fieldName = squadEmojiTitles.get(squadName) ?? assignment;
+
+        embed.addFields({
+            name: fieldName,
+            value: joinLoaBoardLines(lines),
+            inline: false,
+        });
+    }
+
+    return embed;
+}
+
+async function syncLoaBoardMessage(
+    loaChannel: TextChannel,
+    opEventId: string,
+    calendarEvent: OpEventSnapshot,
+    guild: Guild,
+    roleMappings: IRoleMappings,
+): Promise<void> {
+    const embed = await buildLoaBoardEmbed(calendarEvent, opEventId, guild, roleMappings);
+
+    const event = await prisma.bd_op_event.findUnique({
+        where: { id: opEventId },
+        select: { discordLoaBoardMessageId: true },
+    });
+
+    const boardMessageId = event?.discordLoaBoardMessageId?.trim();
+    if (boardMessageId) {
+        try {
+            const message = await loaChannel.messages.fetch(boardMessageId);
+            await message.edit({ embeds: [embed] });
+            return;
+        } catch {
+            Logger.logEvent("MainOpLoa", "LOA board message missing; posting a new board", {
+                opEventId,
+                boardMessageId,
+            });
+        }
+    }
+
+    const message = await loaChannel.send({ embeds: [embed] });
+    await prisma.bd_op_event.update({
+        where: { id: opEventId },
+        data: { discordLoaBoardMessageId: message.id },
+    });
+}
+
 function buildTimeFieldFromEvent(event: OpEventSnapshot): string {
     return `${buildDiscordTimestamp(event.startUtc)} - ${buildDiscordTimestamp(event.endUtc)}\n🕒 ${buildDiscordRelativeTimestamp(event.startUtc)}`;
 }
@@ -1088,32 +1227,16 @@ export async function handleMainOpLoaModal(
             return;
         }
 
-        const loaEmbed = new EmbedBuilder()
-            .setTitle(`${loaOperationLabel(calendarEvent.opType)} | ${calendarEvent.title}`)
-            .setColor(0xe74c3c)
-            .addFields(
-                { name: "Name", value: displayName, inline: true },
-                { name: "Operation", value: calendarEvent.title, inline: true },
-                {
-                    name: "Date",
-                    value: `${buildDiscordTimestamp(calendarEvent.startUtc)}\n${buildDiscordRelativeTimestamp(calendarEvent.startUtc)}`,
-                    inline: false,
-                },
-                { name: "Reason for LOA", value: reason },
-            )
-            .setTimestamp();
-
-        const loaMessage = await loaChannel.send({ embeds: [loaEmbed] });
-
         await prisma.bd_op_loa.create({
             data: {
                 opEventId: postContext.opEventId,
                 userId: dbUser.id,
                 playerName: displayName,
                 reason,
-                discordLoaMessageId: loaMessage.id,
             },
         });
+
+        await syncLoaBoardMessage(loaChannel, postContext.opEventId, calendarEvent, guild, config.roleMappings);
 
         removeSignup(signupStore, messageId, interaction.user.id);
 

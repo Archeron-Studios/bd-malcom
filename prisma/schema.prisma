@@ -330,6 +330,7 @@ model bd_op_event {
   campaignId                             String?
   lore                                   String?
   opImageUrl                             String?
+  discordLoaBoardMessageId               String?
   tourId                                 String?
   category                               OpEventCategory    @default(ARMA_OP)
   bd_op_attendance                       bd_op_attendance[]
