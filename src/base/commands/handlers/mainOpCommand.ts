@@ -44,6 +44,7 @@ export interface SignupPostContext {
     timeFieldValue: string;
     color: number;
     eventStartUtc?: Date;
+    eventEndUtc?: Date;
     signupClosesAt?: number;
     loaEnabled: boolean;
     flatAttendance: boolean;
@@ -72,8 +73,11 @@ const MAINOP_SIGNUP_BUTTON_ID = "mainop_signup";
 const MAINOP_LOA_BUTTON_ID = "mainop_loa";
 const MAINOP_UNLOA_BUTTON_PREFIX = "mainop_unloa:";
 const MAINOP_LOA_MODAL_PREFIX = "mainop_loa_modal:";
-const MAINOP_SIGNUP_DURATION_MS = 12 * 60 * 60 * 1000;
+/** Fallback when no calendar end time exists (e.g. game night). */
+const SIGNUP_FALLBACK_DURATION_MS = 12 * 60 * 60 * 1000;
 const MAINOP_SCHEDULE_LEAD_MS = 12 * 60 * 60 * 1000;
+/** Node setTimeout max delay (~24.8 days). Longer locks are re-armed in chunks. */
+const MAX_SET_TIMEOUT_MS = 2_147_483_647;
 
 const mainOpSignupExpiryStore: SignupExpiryStore = new Map<string, number>();
 const mainOpSignupTimeoutStore: Map<string, NodeJS.Timeout> = new Map<string, NodeJS.Timeout>();
@@ -459,6 +463,7 @@ function postContextFromMainEvent(event: OpEventSnapshot): SignupPostContext {
         timeFieldValue: buildTimeFieldFromEvent(event),
         color: 0xf39c12,
         eventStartUtc: event.startUtc,
+        eventEndUtc: event.endUtc,
         loaEnabled: true,
         flatAttendance: false,
     };
@@ -473,9 +478,18 @@ function postContextFromFunEvent(event: OpEventSnapshot): SignupPostContext {
         timeFieldValue: buildTimeFieldFromEvent(event),
         color: 0x2ecc71,
         eventStartUtc: event.startUtc,
+        eventEndUtc: event.endUtc,
         loaEnabled: false,
         flatAttendance: false,
     };
+}
+
+function resolveSignupCloseAtMs(
+    postContext?: SignupPostContext,
+    calendarEvent?: OpEventSnapshot | null,
+): number | undefined {
+    const endUtc = calendarEvent?.endUtc ?? postContext?.eventEndUtc;
+    return endUtc?.getTime();
 }
 
 function getSignupEntries(signupStore: SignupStore, messageId: string): SignupEntry[] {
@@ -567,12 +581,28 @@ async function removeSignupForUser(
     }
 }
 
-function resolveSignupExpiresAt(messageId: string, message?: Message, postContext?: SignupPostContext): number {
+function resolveSignupExpiresAt(
+    messageId: string,
+    message?: Message,
+    postContext?: SignupPostContext,
+    calendarEvent?: OpEventSnapshot | null,
+): number {
     const stored = mainOpSignupExpiryStore.get(messageId);
     if (stored !== undefined) return stored;
     if (postContext?.signupClosesAt) return postContext.signupClosesAt;
-    if (message) return message.createdTimestamp + MAINOP_SIGNUP_DURATION_MS;
+    const eventEndMs = resolveSignupCloseAtMs(postContext, calendarEvent);
+    if (eventEndMs !== undefined) return eventEndMs;
+    if (message) return message.createdTimestamp + SIGNUP_FALLBACK_DURATION_MS;
     return Date.now();
+}
+
+function areSignupsOpen(
+    messageId: string,
+    message?: Message,
+    postContext?: SignupPostContext,
+    calendarEvent?: OpEventSnapshot | null,
+): boolean {
+    return Date.now() < resolveSignupExpiresAt(messageId, message, postContext, calendarEvent);
 }
 
 function buildEphemeralUnLoaComponents(announcementMessageId: string): ActionRowBuilder<ButtonBuilder>[] {
@@ -800,9 +830,8 @@ async function refreshSignupAnnouncementMessage(
     if (!postContext) return;
 
     const calendarEvent = postContext.opEventId ? await fetchCalendarEventForContext(postContext) : null;
-    const expiresAt = resolveSignupExpiresAt(messageId, message, postContext);
-    const now = Date.now();
-    const signupsOpen = mainOpSignupExpiryStore.has(messageId) && now < expiresAt;
+    const expiresAt = resolveSignupExpiresAt(messageId, message, postContext, calendarEvent);
+    const signupsOpen = areSignupsOpen(messageId, message, postContext, calendarEvent);
     const embed = await buildOpEmbed(
         messageId,
         signupStore,
@@ -883,6 +912,9 @@ async function lockMainOpMessage(
         Logger.logError("MainOpLock", err);
     } finally {
         mainOpSignupExpiryStore.delete(messageId);
+        if (postContext) {
+            signupPostContextStore.set(messageId, { ...postContext, signupClosesAt: Date.now() });
+        }
     }
 }
 
@@ -895,10 +927,21 @@ function scheduleMainOpLock(
     calendarEvent: OpEventSnapshot | null,
 ): void {
     const messageId = message.id;
+    const existingTimeout = mainOpSignupTimeoutStore.get(messageId);
+    if (existingTimeout) {
+        clearTimeout(existingTimeout);
+        mainOpSignupTimeoutStore.delete(messageId);
+    }
+
     const remainingMs = Math.max(0, expiresAt - Date.now());
+    const delayMs = Math.min(remainingMs, MAX_SET_TIMEOUT_MS);
     const timeoutHandle = setTimeout(async () => {
+        if (remainingMs > MAX_SET_TIMEOUT_MS) {
+            scheduleMainOpLock(message, expiresAt, signupStore, guild, config, calendarEvent);
+            return;
+        }
         await lockMainOpMessage(message, signupStore, guild, config, calendarEvent);
-    }, remainingMs);
+    }, delayMs);
 
     mainOpSignupTimeoutStore.set(messageId, timeoutHandle);
 }
@@ -924,7 +967,8 @@ async function sendOpSignupMessage(
     config: IConfig,
     calendarEvent: OpEventSnapshot | null,
 ): Promise<Message> {
-    const expiresAt = Date.now() + MAINOP_SIGNUP_DURATION_MS;
+    const expiresAt =
+        resolveSignupCloseAtMs(postContext, calendarEvent) ?? Date.now() + SIGNUP_FALLBACK_DURATION_MS;
     const placeholderId = "new-message";
     mainOpSignupExpiryStore.set(placeholderId, expiresAt);
     signupPostContextStore.set(placeholderId, postContext);
@@ -938,7 +982,7 @@ async function sendOpSignupMessage(
         calendarEvent,
         config.operations.defaultOpImageUrl,
     );
-    const components = buildSignupComponents(true, postContext.loaEnabled);
+    const components = buildSignupComponents(Date.now() < expiresAt, postContext.loaEnabled);
 
     const message = await channel.send({ embeds: [embed], components });
 
@@ -1259,6 +1303,8 @@ export async function handleMainOpSignup(
     }
 
     try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
         const postContext = await ensurePostContextForMessage(messageId);
 
         const dbUser = await prisma.user.findUnique({
@@ -1267,21 +1313,18 @@ export async function handleMainOpSignup(
         });
 
         if (!dbUser?.bd_servicerecord) {
-            await interaction.reply({
+            await interaction.editReply({
                 content: "You must have an active service record to sign up.",
-                flags: MessageFlags.Ephemeral,
             });
             return;
         }
 
         const now = Date.now();
-        const expiresAt = resolveSignupExpiresAt(messageId, interaction.message, postContext ?? undefined);
-        if (mainOpSignupExpiryStore.has(messageId) && now >= expiresAt) {
-            const calendarEvent = postContext ? await fetchCalendarEventForContext(postContext) : null;
+        const calendarEvent = postContext ? await fetchCalendarEventForContext(postContext) : null;
+        if (!areSignupsOpen(messageId, interaction.message, postContext ?? undefined, calendarEvent)) {
             await lockMainOpMessage(interaction.message, signupStore, guild, config, calendarEvent);
-            await interaction.reply({
+            await interaction.editReply({
                 content: "Signups are closed for this post.",
-                flags: MessageFlags.Ephemeral,
             });
             return;
         }
@@ -1302,16 +1345,21 @@ export async function handleMainOpSignup(
 
         await refreshSignupAnnouncementMessage(interaction.message, messageId, signupStore, guild, config);
 
-        await interaction.reply({
+        await interaction.editReply({
             content: "You are signed up. The roster has been updated.",
-            flags: MessageFlags.Ephemeral,
         });
     } catch (err) {
         Logger.logError("MainOpSignup", err);
-        await interaction.reply({
-            content: "Something went wrong while adding your signup.",
-            flags: MessageFlags.Ephemeral,
-        });
+        if (interaction.deferred || interaction.replied) {
+            await interaction.editReply({
+                content: "Something went wrong while adding your signup.",
+            }).catch(() => undefined);
+        } else {
+            await interaction.reply({
+                content: "Something went wrong while adding your signup.",
+                flags: MessageFlags.Ephemeral,
+            }).catch(() => undefined);
+        }
     }
 }
 
@@ -1709,7 +1757,7 @@ export async function resetSignupAnnouncementForEvent(
         mainOpSignupTimeoutStore.delete(messageId);
     }
 
-    const expiresAt = Date.now() + MAINOP_SIGNUP_DURATION_MS;
+    const expiresAt = event!.endUtc.getTime();
     mainOpSignupExpiryStore.set(messageId, expiresAt);
 
     const postContext = (await ensurePostContextForMessage(messageId)) ?? postContextFromMainEvent(event!);
@@ -1804,7 +1852,7 @@ export async function handleResetAnnouncement(
             `Removed **${result.signupsDeleted}** signup(s) and **${result.loasDeleted}** LOA(s).`,
         ];
         if (result.signupsReopened) {
-            parts.push("Signups are open again for 12 hours.");
+            parts.push("Signups are open again until the operation ends.");
         }
         if (result.loaBoardCleared) {
             parts.push("LOA board cleared.");
