@@ -82,6 +82,8 @@ const MAX_SET_TIMEOUT_MS = 2_147_483_647;
 const mainOpSignupExpiryStore: SignupExpiryStore = new Map<string, number>();
 const mainOpSignupTimeoutStore: Map<string, NodeJS.Timeout> = new Map<string, NodeJS.Timeout>();
 const signupPostContextStore: PostContextStore = new Map<string, SignupPostContext>();
+/** Serializes Discord edits per announcement message to avoid concurrent refresh races. */
+const announcementEditQueues = new Map<string, Promise<unknown>>();
 /** opEventId → Discord message id (dedupe option A). */
 const opEventPostedMessageStore: Map<string, string> = new Map<string, string>();
 
@@ -305,6 +307,25 @@ function buildZeusFieldValue(event: OpEventSnapshot | null): string | null {
     }
     const name = primary ?? secondary!;
     return `**Zeus (1/1)**\n> ${name}`;
+}
+
+function countZeusSlots(event: OpEventSnapshot | null): number {
+    if (!event) return 0;
+    let count = 0;
+    if (event.zeusName?.trim()) count++;
+    if (event.secondaryZeusName?.trim()) count++;
+    return count;
+}
+
+function runAnnouncementMessageEdit<T>(messageId: string, task: () => Promise<T>): Promise<T> {
+    const prev = announcementEditQueues.get(messageId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(task);
+    announcementEditQueues.set(messageId, next);
+    return next.finally(() => {
+        if (announcementEditQueues.get(messageId) === next) {
+            announcementEditQueues.delete(messageId);
+        }
+    }) as Promise<T>;
 }
 
 function loaOperationLabel(opType: OpType): string {
@@ -630,6 +651,44 @@ async function resolveMemberDisplayName(guild: Guild, userId: string): Promise<s
     }
 }
 
+interface SignupRosterEntry {
+    displayName: string;
+    assignment: string | null | undefined;
+}
+
+async function resolveSignupRosterData(
+    guild: Guild,
+    entries: SignupEntry[],
+): Promise<Map<string, SignupRosterEntry>> {
+    const roster = new Map<string, SignupRosterEntry>();
+    if (entries.length === 0) return roster;
+
+    const discordIds = [...new Set(entries.map((e) => e.userId))];
+    const dbUsers = await prisma.user.findMany({
+        where: { discordId: { in: discordIds } },
+        include: { bd_servicerecord: true },
+    });
+
+    const dbUserByDiscordId = new Map<string, (typeof dbUsers)[number]>();
+    for (const user of dbUsers) {
+        if (user.discordId) {
+            dbUserByDiscordId.set(user.discordId, user);
+        }
+    }
+
+    await Promise.all(
+        discordIds.map(async (discordId) => {
+            const dbUser = dbUserByDiscordId.get(discordId);
+            roster.set(discordId, {
+                displayName: await resolveMemberDisplayName(guild, discordId),
+                assignment: dbUser?.bd_servicerecord?.Assignment,
+            });
+        }),
+    );
+
+    return roster;
+}
+
 function resolveRoleIdForAssignment(roleMappings: IRoleMappings, assignmentKey: string): string | null {
     const mapped = roleMappings.assignments[assignmentKey];
     if (!mapped) return null;
@@ -699,12 +758,13 @@ async function buildOpEmbed(
     const postContext =
         signupPostContextStore.get(messageId) ?? (await ensurePostContextForMessage(messageId)) ?? undefined;
     const entries = await resolveSignupEntries(messageId, postContext, signupStore);
+    const rosterTotal = entries.length + countZeusSlots(calendarEvent);
 
     const embed = new EmbedBuilder()
         .setTitle(postContext?.title ?? "Op Day!")
         .setDescription(postContext?.description ?? "The biweekly operations for the Black Dagger Company")
         .setColor(postContext?.color ?? 0xf39c12)
-        .setFooter({ text: `Total signups: ${entries.length}` })
+        .setFooter({ text: `Total signups: ${rosterTotal}` })
         .setTimestamp();
 
     const imageUrl = resolveOpEmbedImageUrl(calendarEvent, defaultOpImageUrl);
@@ -712,7 +772,7 @@ async function buildOpEmbed(
         embed.setImage(imageUrl);
     }
 
-    const signupCloseMs = postContext?.signupClosesAt ?? expiresAtMs;
+    const signupCloseMs = resolveSignupCloseAtMs(postContext, calendarEvent) ?? expiresAtMs;
     embed.addFields(
         { name: "Time", value: postContext?.timeFieldValue ?? "TBD", inline: false },
         {
@@ -727,10 +787,12 @@ async function buildOpEmbed(
         embed.addFields({ name: "Zeus", value: zeusValue, inline: false });
     }
 
+    const rosterData = await resolveSignupRosterData(guild, entries);
+
     if (postContext?.flatAttendance) {
         const lines: string[] = [];
         for (const entry of entries) {
-            const displayName = await resolveMemberDisplayName(guild, entry.userId);
+            const displayName = rosterData.get(entry.userId)?.displayName ?? `<@${entry.userId}>`;
             lines.push(`> ${displayName}`);
         }
         embed.addFields({
@@ -749,14 +811,9 @@ async function buildOpEmbed(
     }
 
     for (const entry of entries) {
-        const dbUser = await prisma.user.findUnique({
-            where: { discordId: entry.userId },
-            include: { bd_servicerecord: true },
-        });
-
-        const assignment = dbUser?.bd_servicerecord?.Assignment;
-        const squadName = mapAssignmentToSquad(assignment);
-        const displayName = await resolveMemberDisplayName(guild, entry.userId);
+        const roster = rosterData.get(entry.userId);
+        const squadName = mapAssignmentToSquad(roster?.assignment);
+        const displayName = roster?.displayName ?? `<@${entry.userId}>`;
 
         if (!squadMembers.has(squadName)) {
             squadMembers.set(squadName, []);
@@ -825,24 +882,26 @@ async function refreshSignupAnnouncementMessage(
     guild: Guild,
     config: IConfig,
 ): Promise<void> {
-    const postContext =
-        signupPostContextStore.get(messageId) ?? (await ensurePostContextForMessage(messageId));
-    if (!postContext) return;
+    await runAnnouncementMessageEdit(messageId, async () => {
+        const postContext =
+            signupPostContextStore.get(messageId) ?? (await ensurePostContextForMessage(messageId));
+        if (!postContext) return;
 
-    const calendarEvent = postContext.opEventId ? await fetchCalendarEventForContext(postContext) : null;
-    const expiresAt = resolveSignupExpiresAt(messageId, message, postContext, calendarEvent);
-    const signupsOpen = areSignupsOpen(messageId, message, postContext, calendarEvent);
-    const embed = await buildOpEmbed(
-        messageId,
-        signupStore,
-        guild,
-        expiresAt,
-        config.roleMappings,
-        calendarEvent,
-        config.operations.defaultOpImageUrl,
-    );
-    const components = buildSignupComponents(signupsOpen, postContext.loaEnabled);
-    await message.edit({ embeds: [embed], components });
+        const calendarEvent = postContext.opEventId ? await fetchCalendarEventForContext(postContext) : null;
+        const expiresAt = resolveSignupExpiresAt(messageId, message, postContext, calendarEvent);
+        const signupsOpen = areSignupsOpen(messageId, message, postContext, calendarEvent);
+        const embed = await buildOpEmbed(
+            messageId,
+            signupStore,
+            guild,
+            expiresAt,
+            config.roleMappings,
+            calendarEvent,
+            config.operations.defaultOpImageUrl,
+        );
+        const components = buildSignupComponents(signupsOpen, postContext.loaEnabled);
+        await message.edit({ embeds: [embed], components });
+    });
 }
 
 async function syncLoaBoardForOp(opEventId: string, guild: Guild, config: IConfig): Promise<void> {
@@ -893,28 +952,33 @@ async function lockMainOpMessage(
 
     const postContext =
         signupPostContextStore.get(messageId) ?? (await ensurePostContextForMessage(messageId));
-    const expiresAt = mainOpSignupExpiryStore.get(messageId) ?? Date.now();
+    const expiresAt =
+        resolveSignupCloseAtMs(postContext ?? undefined, calendarEvent) ??
+        mainOpSignupExpiryStore.get(messageId) ??
+        Date.now();
 
-    try {
-        const embed = await buildOpEmbed(
-            messageId,
-            signupStore,
-            guild,
-            expiresAt,
-            config.roleMappings,
-            calendarEvent,
-            config.operations.defaultOpImageUrl,
-        );
-        const components = buildSignupComponents(false, postContext?.loaEnabled ?? false);
-        await message.edit({ embeds: [embed], components });
-        Logger.logEvent("MainOp", "Signup period ended", { messageId });
-    } catch (err) {
-        Logger.logError("MainOpLock", err);
-    } finally {
-        mainOpSignupExpiryStore.delete(messageId);
-        if (postContext) {
-            signupPostContextStore.set(messageId, { ...postContext, signupClosesAt: Date.now() });
+    await runAnnouncementMessageEdit(messageId, async () => {
+        try {
+            const embed = await buildOpEmbed(
+                messageId,
+                signupStore,
+                guild,
+                expiresAt,
+                config.roleMappings,
+                calendarEvent,
+                config.operations.defaultOpImageUrl,
+            );
+            const components = buildSignupComponents(false, postContext?.loaEnabled ?? false);
+            await message.edit({ embeds: [embed], components });
+            Logger.logEvent("MainOp", "Signup period ended", { messageId });
+        } catch (err) {
+            Logger.logError("MainOpLock", err);
         }
+    });
+
+    mainOpSignupExpiryStore.delete(messageId);
+    if (postContext) {
+        signupPostContextStore.set(messageId, { ...postContext, signupClosesAt: Date.now() });
     }
 }
 
@@ -960,6 +1024,18 @@ export type PostOpResult =
     | { status: "no_event" }
     | { status: "no_channel" };
 
+function buildSignupAnnouncementPingPayload(
+    config: IConfig,
+    kind: OpPostKind,
+): { content?: string; allowedMentions?: { roles: string[] } } {
+    const roleIds = config.operations.signupAnnouncementPingRoleIds[kind] ?? [];
+    if (roleIds.length === 0) return {};
+    return {
+        content: roleIds.map((id) => `<@&${id}>`).join(" "),
+        allowedMentions: { roles: roleIds },
+    };
+}
+
 async function sendOpSignupMessage(
     channel: TextChannel,
     signupStore: SignupStore,
@@ -983,8 +1059,13 @@ async function sendOpSignupMessage(
         config.operations.defaultOpImageUrl,
     );
     const components = buildSignupComponents(Date.now() < expiresAt, postContext.loaEnabled);
+    const pingPayload = buildSignupAnnouncementPingPayload(config, postContext.kind);
 
-    const message = await channel.send({ embeds: [embed], components });
+    const message = await channel.send({
+        ...pingPayload,
+        embeds: [embed],
+        components,
+    });
 
     signupStore.set(message.id, []);
     mainOpSignupExpiryStore.set(message.id, expiresAt);
@@ -1438,23 +1519,24 @@ export async function handleMainOpLoaModal(
         return;
     }
 
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
     const postContext = await ensurePostContextForMessage(messageId);
     if (!postContext?.loaEnabled || !postContext.opEventId) {
-        await interaction.reply({ content: "LOA is not available for this post.", flags: MessageFlags.Ephemeral });
+        await interaction.editReply({ content: "LOA is not available for this post." });
         return;
     }
 
     if (!(await memberHasBdcRole(interaction, config.permissions.bdcMemberRoleId))) {
-        await interaction.reply({
+        await interaction.editReply({
             content: "You must be a Black Dagger Company member to submit LOA.",
-            flags: MessageFlags.Ephemeral,
         });
         return;
     }
 
     const reason = interaction.fields.getTextInputValue("loa_reason").trim();
     if (!reason) {
-        await interaction.reply({ content: "Please provide a reason.", flags: MessageFlags.Ephemeral });
+        await interaction.editReply({ content: "Please provide a reason." });
         return;
     }
 
@@ -1463,9 +1545,8 @@ export async function handleMainOpLoaModal(
     });
 
     if (!dbUser) {
-        await interaction.reply({
+        await interaction.editReply({
             content: "Your Discord account is not linked in the database.",
-            flags: MessageFlags.Ephemeral,
         });
         return;
     }
@@ -1476,7 +1557,7 @@ export async function handleMainOpLoaModal(
     });
 
     if (!calendarEvent) {
-        await interaction.reply({ content: "This operation could not be found.", flags: MessageFlags.Ephemeral });
+        await interaction.editReply({ content: "This operation could not be found." });
         return;
     }
 
@@ -1484,13 +1565,13 @@ export async function handleMainOpLoaModal(
         const displayName = await resolveMemberDisplayName(guild, interaction.user.id);
         const loaChannelId = config.channels.loa.trim();
         if (!loaChannelId) {
-            await interaction.reply({ content: "LOA channel is not configured.", flags: MessageFlags.Ephemeral });
+            await interaction.editReply({ content: "LOA channel is not configured." });
             return;
         }
 
         const loaChannel = await guild.channels.fetch(loaChannelId);
         if (!(loaChannel instanceof TextChannel)) {
-            await interaction.reply({ content: "LOA channel is not a text channel.", flags: MessageFlags.Ephemeral });
+            await interaction.editReply({ content: "LOA channel is not a text channel." });
             return;
         }
 
@@ -1518,23 +1599,20 @@ export async function handleMainOpLoaModal(
             await refreshSignupAnnouncementMessage(signupMessage, messageId, signupStore, guild, config);
         }
 
-        await interaction.reply({
+        await interaction.editReply({
             content: "Your LOA has been recorded and you were removed from the signup roster.",
             components: buildEphemeralUnLoaComponents(messageId),
-            flags: MessageFlags.Ephemeral,
         });
     } catch (err) {
         if (err && typeof err === "object" && "code" in err && (err as { code: string }).code === "P2002") {
-            await interaction.reply({
+            await interaction.editReply({
                 content: "You have already submitted LOA for this operation.",
-                flags: MessageFlags.Ephemeral,
             });
             return;
         }
         Logger.logError("MainOpLoa", err);
-        await interaction.reply({
+        await interaction.editReply({
             content: "Something went wrong while submitting LOA.",
-            flags: MessageFlags.Ephemeral,
         });
     }
 }
@@ -1603,14 +1681,18 @@ export async function handleMainOpUnLoaButton(
     }
 }
 
-export async function purgeEndedOpSignups(signupStore?: SignupStore): Promise<number> {
+export async function purgeEndedOpSignups(
+    signupStore?: SignupStore,
+    guild?: Guild,
+    config?: IConfig,
+): Promise<number> {
     const now = new Date();
     const endedOps = await prisma.bd_op_event.findMany({
         where: {
             endUtc: { lt: now },
             bd_op_signup: { some: {} },
         },
-        select: { id: true, discordSignupMessageId: true },
+        select: { discordSignupMessageId: true, ...opEventSelect },
     });
 
     if (endedOps.length === 0) return 0;
@@ -1619,8 +1701,34 @@ export async function purgeEndedOpSignups(signupStore?: SignupStore): Promise<nu
     for (const op of endedOps) {
         const deleted = await prisma.bd_op_signup.deleteMany({ where: { opEventId: op.id } });
         total += deleted.count;
-        if (signupStore && op.discordSignupMessageId) {
-            signupStore.set(op.discordSignupMessageId, []);
+
+        const messageId = op.discordSignupMessageId?.trim();
+        if (!messageId) continue;
+
+        if (signupStore) {
+            signupStore.set(messageId, []);
+        }
+
+        if (guild && config) {
+            const channelId = resolveAnnouncementsChannelId(config);
+            if (!channelId) continue;
+            const channel = await guild.channels.fetch(channelId).catch(() => null);
+            if (!(channel instanceof TextChannel)) continue;
+            const message = await channel.messages.fetch(messageId).catch(() => null);
+            if (!message) continue;
+
+            const calendarEvent: OpEventSnapshot = {
+                id: op.id,
+                title: op.title,
+                description: op.description,
+                startUtc: op.startUtc,
+                endUtc: op.endUtc,
+                opType: op.opType,
+                zeusName: op.zeusName,
+                secondaryZeusName: op.secondaryZeusName,
+                opImageUrl: op.opImageUrl,
+            };
+            await lockMainOpMessage(message, signupStore ?? new Map(), guild, config, calendarEvent);
         }
     }
 
@@ -1632,6 +1740,75 @@ export async function purgeEndedOpSignups(signupStore?: SignupStore): Promise<nu
     }
 
     return total;
+}
+
+/** Restore in-memory signup state and lock timers after a bot restart. */
+export async function rehydrateSignupAnnouncementState(
+    guild: Guild,
+    signupStore: SignupStore,
+    config: IConfig,
+): Promise<void> {
+    const events = await prisma.bd_op_event.findMany({
+        where: {
+            cancelled: false,
+            discordSignupMessageId: { not: null },
+        },
+        select: { discordSignupMessageId: true, ...opEventSelect },
+    });
+
+    if (events.length === 0) return;
+
+    const channelId = resolveAnnouncementsChannelId(config);
+    if (!channelId) return;
+
+    const channel = await guild.channels.fetch(channelId).catch(() => null);
+    if (!(channel instanceof TextChannel)) return;
+
+    let rehydrated = 0;
+    for (const event of events) {
+        const messageId = event.discordSignupMessageId?.trim();
+        if (!messageId) continue;
+
+        const message = await channel.messages.fetch(messageId).catch(() => null);
+        if (!message) continue;
+
+        const calendarEvent: OpEventSnapshot = {
+            id: event.id,
+            title: event.title,
+            description: event.description,
+            startUtc: event.startUtc,
+            endUtc: event.endUtc,
+            opType: event.opType,
+            zeusName: event.zeusName,
+            secondaryZeusName: event.secondaryZeusName,
+            opImageUrl: event.opImageUrl,
+        };
+
+        const postContext =
+            event.opType === OpType.FUN_OPERATION
+                ? postContextFromFunEvent(calendarEvent)
+                : postContextFromMainEvent(calendarEvent);
+        const expiresAt = event.endUtc.getTime();
+
+        signupPostContextStore.set(messageId, { ...postContext, signupClosesAt: expiresAt });
+        mainOpSignupExpiryStore.set(messageId, expiresAt);
+        opEventPostedMessageStore.set(event.id, messageId);
+        await resolveSignupEntries(messageId, postContext, signupStore);
+
+        if (Date.now() >= expiresAt) {
+            await lockMainOpMessage(message, signupStore, guild, config, calendarEvent);
+        } else {
+            scheduleMainOpLock(message, expiresAt, signupStore, guild, config, calendarEvent);
+            await refreshSignupAnnouncementMessage(message, messageId, signupStore, guild, config).catch(
+                () => undefined,
+            );
+        }
+        rehydrated++;
+    }
+
+    if (rehydrated > 0) {
+        Logger.logEvent("MainOp", "Rehydrated signup announcement state after restart", { count: rehydrated });
+    }
 }
 
 async function getActiveOrUpcomingMainOpEvent(): Promise<OpEventSnapshot | null> {
@@ -1786,7 +1963,7 @@ export async function resetSignupAnnouncementForEvent(
                 scheduleMainOpLock(message, expiresAt, signupStore, guild, config, calendarEvent);
                 await refreshSignupAnnouncementMessage(message, messageId, signupStore, guild, config);
                 announcementReset = true;
-                signupsReopened = true;
+                signupsReopened = Date.now() < expiresAt;
             } else {
                 await prisma.bd_op_event.update({
                     where: { id: opEventId },
@@ -1853,6 +2030,8 @@ export async function handleResetAnnouncement(
         ];
         if (result.signupsReopened) {
             parts.push("Signups are open again until the operation ends.");
+        } else if (result.announcementReset) {
+            parts.push("Signups remain closed — this operation has already ended.");
         }
         if (result.loaBoardCleared) {
             parts.push("LOA board cleared.");
@@ -1882,7 +2061,7 @@ export async function handleClearSignups(
 
     try {
         if (scope === "ended") {
-            const purged = await purgeEndedOpSignups(signupStore);
+            const purged = await purgeEndedOpSignups(signupStore, guild, config);
             await interaction.editReply(
                 purged > 0
                     ? `Removed **${purged}** signup record(s) from ended operations.`

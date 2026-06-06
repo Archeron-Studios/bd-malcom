@@ -45,6 +45,19 @@ export const DEFAULT_NICKNAME_SYNC_SETTINGS: INicknameSyncSettings = {
 export const DEFAULT_OP_IMAGE_URL =
     "https://files.edgestore.dev/ud9fzpj1ob8g1pdp/BDImages/_public/christmas.png";
 
+/** Role pings when a new signup announcement is posted, by post kind. */
+export interface ISignupAnnouncementPingRoleIds {
+    main: string[];
+    fun: string[];
+    gamenight: string[];
+}
+
+export const DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS: ISignupAnnouncementPingRoleIds = {
+    main: [],
+    fun: [],
+    gamenight: [],
+};
+
 /** Persisted in `data/botSettings.json` — safe to edit via admin UI (no Discord token). */
 export interface IBotSettings {
     /**
@@ -80,6 +93,8 @@ export interface IBotSettings {
     nicknameSync: INicknameSyncSettings;
     operations: {
         defaultOpImageUrl: string;
+        /** Role IDs pinged when a new signup announcement is posted, by post kind. */
+        signupAnnouncementPingRoleIds: ISignupAnnouncementPingRoleIds;
     };
 }
 
@@ -118,5 +133,6 @@ export interface IConfig {
     nicknameSync: INicknameSyncSettings;
     operations: {
         defaultOpImageUrl: string;
+        signupAnnouncementPingRoleIds: ISignupAnnouncementPingRoleIds;
     };
 }

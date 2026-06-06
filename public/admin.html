@@ -404,6 +404,25 @@
               </p>
             </div>
           </div>
+          <div class="row cols-2">
+            <div>
+              <label for="signupAnnouncementPingRoleIdsMain">Main / campaign op ping roles</label>
+              <textarea id="signupAnnouncementPingRoleIdsMain" placeholder="Role IDs for main &amp; campaign signup posts"></textarea>
+            </div>
+            <div>
+              <label for="signupAnnouncementPingRoleIdsFun">Fun op ping roles</label>
+              <textarea id="signupAnnouncementPingRoleIdsFun" placeholder="Role IDs for fun op signup posts"></textarea>
+            </div>
+          </div>
+          <div class="row">
+            <div style="flex:1;min-width:min(100%,24rem);">
+              <label for="signupAnnouncementPingRoleIdsGamenight">Game night ping roles (optional)</label>
+              <textarea id="signupAnnouncementPingRoleIdsGamenight" placeholder="Leave empty for no ping"></textarea>
+              <p class="hint" style="margin-bottom:0">
+                Pinged once when a new signup post is created. Not re-pinged on embed updates or <code>/resetannouncement</code>.
+              </p>
+            </div>
+          </div>
         </div>
       </details>
 
@@ -910,6 +929,15 @@
       if (defaultOpImageUrlEl) {
         defaultOpImageUrlEl.value = typeof ops.defaultOpImageUrl === 'string' ? ops.defaultOpImageUrl : '';
       }
+      const pingByKind = ops.signupAnnouncementPingRoleIds && typeof ops.signupAnnouncementPingRoleIds === 'object' && !Array.isArray(ops.signupAnnouncementPingRoleIds)
+        ? ops.signupAnnouncementPingRoleIds
+        : { main: ops.signupAnnouncementPingRoleIds || [], fun: [], gamenight: [] };
+      const pingMainEl = $('signupAnnouncementPingRoleIdsMain');
+      if (pingMainEl) pingMainEl.value = (pingByKind.main || []).join('\n');
+      const pingFunEl = $('signupAnnouncementPingRoleIdsFun');
+      if (pingFunEl) pingFunEl.value = (pingByKind.fun || []).join('\n');
+      const pingGnEl = $('signupAnnouncementPingRoleIdsGamenight');
+      if (pingGnEl) pingGnEl.value = (pingByKind.gamenight || []).join('\n');
     }
 
     function readForm() {
@@ -973,6 +1001,11 @@
         },
         operations: {
           defaultOpImageUrl: $('defaultOpImageUrl') ? $('defaultOpImageUrl').value.trim() : '',
+          signupAnnouncementPingRoleIds: {
+            main: parseIdList($('signupAnnouncementPingRoleIdsMain') ? $('signupAnnouncementPingRoleIdsMain').value : ''),
+            fun: parseIdList($('signupAnnouncementPingRoleIdsFun') ? $('signupAnnouncementPingRoleIdsFun').value : ''),
+            gamenight: parseIdList($('signupAnnouncementPingRoleIdsGamenight') ? $('signupAnnouncementPingRoleIdsGamenight').value : ''),
+          },
         },
       };
     }

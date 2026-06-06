@@ -1,6 +1,10 @@
 import { config } from 'dotenv';
 import type { IConfig, IRoleMappings, IBotSettings, INicknameSyncSettings } from '../interfaces/iConfig.js';
-import { DEFAULT_NICKNAME_SYNC_SETTINGS, DEFAULT_OP_IMAGE_URL } from '../interfaces/iConfig.js';
+import {
+    DEFAULT_NICKNAME_SYNC_SETTINGS,
+    DEFAULT_OP_IMAGE_URL,
+    DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS,
+} from '../interfaces/iConfig.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 config();
@@ -56,6 +60,7 @@ function defaultBotSettingsFromEnv(): IBotSettings {
         nicknameSync: { ...DEFAULT_NICKNAME_SYNC_SETTINGS },
         operations: {
             defaultOpImageUrl: process.env.DEFAULT_OP_IMAGE_URL?.trim() || DEFAULT_OP_IMAGE_URL,
+            signupAnnouncementPingRoleIds: { ...DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS },
         },
     };
 }
@@ -176,12 +181,38 @@ function parseNicknameSync(raw: unknown): INicknameSyncSettings {
     };
 }
 
+function parseRoleIdList(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return [];
+    return raw.map((id) => (typeof id === 'string' ? id.trim() : '')).filter((id) => id.length > 0);
+}
+
+function parseSignupAnnouncementPingRoleIds(raw: unknown): IBotSettings['operations']['signupAnnouncementPingRoleIds'] {
+    if (Array.isArray(raw)) {
+        return {
+            ...DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS,
+            main: parseRoleIdList(raw),
+        };
+    }
+    if (!isRecord(raw)) {
+        return { ...DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS };
+    }
+    return {
+        main: parseRoleIdList(raw.main),
+        fun: parseRoleIdList(raw.fun),
+        gamenight: parseRoleIdList(raw.gamenight),
+    };
+}
+
 function parseOperations(raw: unknown): IBotSettings['operations'] {
-    const fallback = { defaultOpImageUrl: DEFAULT_OP_IMAGE_URL };
+    const fallback = {
+        defaultOpImageUrl: DEFAULT_OP_IMAGE_URL,
+        signupAnnouncementPingRoleIds: { ...DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS },
+    };
     if (!isRecord(raw)) return fallback;
     const url = typeof raw.defaultOpImageUrl === 'string' ? raw.defaultOpImageUrl.trim() : '';
     return {
         defaultOpImageUrl: url || DEFAULT_OP_IMAGE_URL,
+        signupAnnouncementPingRoleIds: parseSignupAnnouncementPingRoleIds(raw.signupAnnouncementPingRoleIds),
     };
 }
 
@@ -342,6 +373,11 @@ export class ConfigLoader {
             },
             operations: {
                 defaultOpImageUrl: bot.operations.defaultOpImageUrl,
+                signupAnnouncementPingRoleIds: {
+                    main: [...bot.operations.signupAnnouncementPingRoleIds.main],
+                    fun: [...bot.operations.signupAnnouncementPingRoleIds.fun],
+                    gamenight: [...bot.operations.signupAnnouncementPingRoleIds.gamenight],
+                },
             },
             roleMappings: this.loadRoleMappings(),
         };

@@ -25,6 +25,7 @@ import {
     handleClearSignups,
     handleResetAnnouncement,
     purgeEndedOpSignups,
+    rehydrateSignupAnnouncementState,
     type SignupEntry,
 } from "../commands/handlers/mainOpCommand.js";
 import { Logger } from "./Logger.js";
@@ -633,6 +634,13 @@ export default class CustomClient extends Client implements ICustomClient {
         this.scheduleRoleSync();
         this.scheduleMainOpPosts();
         this.scheduleSignupPurge();
+
+        const guild = this.guilds.cache.get(this.config.guildId);
+        if (guild) {
+            void rehydrateSignupAnnouncementState(guild, this.mainOpSignupStore, this.config).catch((err) => {
+                Logger.logError("SignupRehydrate", err);
+            });
+        }
     }
 
     private scheduleSignupPurge(): void {
@@ -643,7 +651,8 @@ export default class CustomClient extends Client implements ICustomClient {
         if (!this.config.features.operationCommandsEnabled) return;
 
         const runPurge = () => {
-            void purgeEndedOpSignups(this.mainOpSignupStore).catch((err) => {
+            const guild = this.guilds.cache.get(this.config.guildId);
+            void purgeEndedOpSignups(this.mainOpSignupStore, guild ?? undefined, this.config).catch((err) => {
                 Logger.logError("SignupPurge", err);
             });
         };

@@ -37,6 +37,15 @@
     "nicknameRankAbbrevOverrides": {}
   },
   "operations": {
-    "defaultOpImageUrl": "https://files.edgestore.dev/ud9fzpj1ob8g1pdp/BDImages/_public/christmas.png"
+    "defaultOpImageUrl": "https://files.edgestore.dev/ud9fzpj1ob8g1pdp/BDImages/_public/christmas.png",
+    "signupAnnouncementPingRoleIds": {
+      "main": [
+        "1065862740792574012"
+      ],
+      "fun": [
+        "1352684052691419299"
+      ],
+      "gamenight": []
+    }
   }
 }
