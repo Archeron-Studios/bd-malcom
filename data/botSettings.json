@@ -14,7 +14,6 @@
     "logs": "1090715147754029077"
   },
   "permissions": {
-    "bdcMemberRoleId": "1065862740792574012",
     "mainOpAdminRoleIds": [
       "1066413935525363733",
       "1064692611878764644"
@@ -24,13 +23,14 @@
       "1337980599541039164",
       "1141870482392633454",
       "1280939947733418085"
-    ]
+    ],
+    "bdcMemberRoleId": "1065862740792574012"
   },
   "features": {
     "operationCommandsEnabled": true,
     "roleSyncEnabled": true,
     "autoRoleSyncEnabled": true,
-    "scheduledMainOpPostsEnabled": false
+    "scheduledMainOpPostsEnabled": true
   },
   "nicknameSync": {
     "nicknameTemplate": "{rankAbbr}. {playerName}",
