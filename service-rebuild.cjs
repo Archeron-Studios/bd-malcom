@@ -25,8 +25,8 @@ function runBuild() {
   console.log("Applying database migrations...");
   execSync("npm run migrate:deploy", { stdio: "inherit", cwd: __dirname });
 
-  console.log("Cleaning and building...");
-  execSync("npm run clean && npm run build", { stdio: "inherit", cwd: __dirname, shell: true });
+  console.log("Building...");
+  execSync("npm run build", { stdio: "inherit", cwd: __dirname, shell: true });
 }
 
 function installService() {

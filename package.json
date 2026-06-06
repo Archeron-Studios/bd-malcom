@@ -7,8 +7,8 @@
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
-    "clean": "del /s /q dist",
-    "build": "npm run clean && tsc --build",
+    "clean": "if exist dist\\base rmdir /s /q dist\\base && if exist dist\\web rmdir /s /q dist\\web && del /q dist\\*.js dist\\*.d.ts dist\\*.map 2>nul",
+    "build": "npm run prisma:generate && npm run clean && tsc --build",
     "start": "npm run clean && npm run build && node dist/index.js",
     "startNoClean": "npm run build && node dist/index.js",
     "migrate:deploy": "node scripts/prisma-with-direct-url.mjs migrate deploy",
