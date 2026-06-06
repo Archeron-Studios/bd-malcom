@@ -2,13 +2,40 @@
 // npm install --save-dev prisma dotenv
 import "dotenv/config";
 import { defineConfig } from "prisma/config";
+
+/**
+ * Prisma Migrate needs a direct Postgres connection (advisory locks).
+ * Neon pooler URLs (`-pooler` in the host) cannot be used for migrate deploy.
+ */
+function migrationDatabaseUrl() {
+    const direct = process.env["DIRECT_URL"]?.trim();
+    if (direct) return direct;
+
+    const pooled = process.env["DATABASE_URL"]?.trim();
+    if (!pooled) {
+        throw new Error(
+            "DATABASE_URL is required. For Neon migrations, also set DIRECT_URL to the non-pooler connection string.",
+        );
+    }
+
+    if (pooled.includes("-pooler.")) {
+        const derived = pooled.replace("-pooler.", ".");
+        console.warn(
+            "[Prisma] DIRECT_URL is not set — migrations will use a direct URL derived from DATABASE_URL (removed -pooler). " +
+                "Set DIRECT_URL explicitly in .env for clarity.",
+        );
+        return derived;
+    }
+
+    return pooled;
+}
+
 export default defineConfig({
     schema: "prisma/schema.prisma",
     migrations: {
         path: "prisma/migrations",
     },
     datasource: {
-        url: process.env["DATABASE_URL"],
+        url: migrationDatabaseUrl(),
     },
 });
-//# sourceMappingURL=prisma.config.js.map

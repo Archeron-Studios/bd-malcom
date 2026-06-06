@@ -20,7 +20,10 @@ svc.on("error", (err) => {
 
 function runBuild() {
   console.log("Running prisma generate...");
-  execSync("npx prisma generate", { stdio: "inherit", cwd: __dirname });
+  execSync("npm run prisma:generate", { stdio: "inherit", cwd: __dirname });
+
+  console.log("Applying database migrations...");
+  execSync("npm run migrate:deploy", { stdio: "inherit", cwd: __dirname });
 
   console.log("Cleaning and building...");
   execSync("npm run clean && npm run build", { stdio: "inherit", cwd: __dirname, shell: true });
