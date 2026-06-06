@@ -66,6 +66,18 @@ function buildCommands(config: IConfig): JsonCommand[] {
         new SlashCommandBuilder()
             .setName("checknextmainpost")
             .setDescription("Show timestamp for the next scheduled main op post"),
+        new SlashCommandBuilder()
+            .setName("clearsignups")
+            .setDescription("Clear stored signup roster data (main op admins)")
+            .addStringOption((option) =>
+                option
+                    .setName("scope")
+                    .setDescription("What to clear (default: current/upcoming op)")
+                    .addChoices(
+                        { name: "Current / upcoming op", value: "current" },
+                        { name: "All ended operations", value: "ended" },
+                    ),
+            ),
     );
 
     return commands;

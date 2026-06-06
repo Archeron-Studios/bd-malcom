@@ -22,6 +22,8 @@ import {
     postMainOpToChannel,
     getNextScheduledMainOpPostTime,
     handleCheckNextMainPost,
+    handleClearSignups,
+    purgeEndedOpSignups,
     type SignupEntry,
 } from "../commands/handlers/mainOpCommand.js";
 import { Logger } from "./Logger.js";
@@ -33,6 +35,7 @@ export default class CustomClient extends Client implements ICustomClient {
     private memberLeaveQueue: Array<import("discord.js").GuildMember | import("discord.js").PartialGuildMember> = [];
     private mainOpSignupStore: Map<string, SignupEntry[]> = new Map<string, SignupEntry[]>();
     private mainOpScheduleTimeout: NodeJS.Timeout | null = null;
+    private signupPurgeIntervalHandle: ReturnType<typeof setInterval> | null = null;
     private roleSyncInitialTimeout: ReturnType<typeof setTimeout> | null = null;
     private roleSyncIntervalHandle: ReturnType<typeof setInterval> | null = null;
 
@@ -55,6 +58,7 @@ export default class CustomClient extends Client implements ICustomClient {
         if (this.isReady()) {
             this.scheduleRoleSync();
             this.scheduleMainOpPosts();
+            this.scheduleSignupPurge();
             registerCommands(this.config.token, this.config.clientId, this.config.guildId, this.config)
                 .catch((err) => console.error("[Commands] Failed to re-register commands after config reload:", err));
         }
@@ -261,6 +265,23 @@ export default class CustomClient extends Client implements ICustomClient {
                         break;
                     }
                     await handleCheckNextMainPost(interaction);
+                    break;
+                case "clearsignups":
+                    if (!this.config.features.operationCommandsEnabled) {
+                        await interaction.reply({
+                            content: "Operation commands are currently disabled in bot settings.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.mainOpAdminRoleIds))) {
+                        await interaction.reply({
+                            content: "You do not have permission to use /clearsignups.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
+                    await handleClearSignups(interaction, this.mainOpSignupStore, this.config);
                     break;
             }
         });
@@ -593,6 +614,24 @@ export default class CustomClient extends Client implements ICustomClient {
 
         this.scheduleRoleSync();
         this.scheduleMainOpPosts();
+        this.scheduleSignupPurge();
+    }
+
+    private scheduleSignupPurge(): void {
+        if (this.signupPurgeIntervalHandle !== null) {
+            clearInterval(this.signupPurgeIntervalHandle);
+            this.signupPurgeIntervalHandle = null;
+        }
+        if (!this.config.features.operationCommandsEnabled) return;
+
+        const runPurge = () => {
+            void purgeEndedOpSignups(this.mainOpSignupStore).catch((err) => {
+                Logger.logError("SignupPurge", err);
+            });
+        };
+
+        runPurge();
+        this.signupPurgeIntervalHandle = setInterval(runPurge, 60 * 60 * 1000);
     }
 
     private clearRoleSyncTimers(): void {

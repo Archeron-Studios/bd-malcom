@@ -70,7 +70,7 @@ export interface OpEventSnapshot {
 
 const MAINOP_SIGNUP_BUTTON_ID = "mainop_signup";
 const MAINOP_LOA_BUTTON_ID = "mainop_loa";
-const MAINOP_UNLOA_BUTTON_ID = "mainop_unloa";
+const MAINOP_UNLOA_BUTTON_PREFIX = "mainop_unloa:";
 const MAINOP_LOA_MODAL_PREFIX = "mainop_loa_modal:";
 const MAINOP_SIGNUP_DURATION_MS = 12 * 60 * 60 * 1000;
 const MAINOP_SCHEDULE_LEAD_MS = 12 * 60 * 60 * 1000;
@@ -483,13 +483,112 @@ function getSignupEntries(signupStore: SignupStore, messageId: string): SignupEn
     return [...entries].sort((a, b) => a.signedAt - b.signedAt);
 }
 
-function removeSignup(signupStore: SignupStore, messageId: string, userId: string): void {
+async function ensurePostContextForMessage(messageId: string): Promise<SignupPostContext | null> {
+    const cached = signupPostContextStore.get(messageId);
+    if (cached) return cached;
+
+    const event = await prisma.bd_op_event.findFirst({
+        where: { discordSignupMessageId: messageId },
+        select: opEventSelect,
+    });
+    if (!event) return null;
+
+    const ctx =
+        event.opType === OpType.FUN_OPERATION
+            ? postContextFromFunEvent(event)
+            : postContextFromMainEvent(event);
+
+    signupPostContextStore.set(messageId, ctx);
+    return ctx;
+}
+
+async function resolveSignupEntries(
+    messageId: string,
+    postContext: SignupPostContext | undefined,
+    signupStore: SignupStore,
+): Promise<SignupEntry[]> {
+    if (postContext?.opEventId) {
+        const rows = await prisma.bd_op_signup.findMany({
+            where: { opEventId: postContext.opEventId },
+            include: { User: { select: { discordId: true } } },
+            orderBy: { signedAt: "asc" },
+        });
+
+        const entries: SignupEntry[] = [];
+        for (const row of rows) {
+            const discordId = row.User.discordId;
+            if (discordId) {
+                entries.push({ userId: discordId, signedAt: row.signedAt.getTime() });
+            }
+        }
+
+        signupStore.set(messageId, entries);
+        return entries;
+    }
+
+    return getSignupEntries(signupStore, messageId);
+}
+
+async function addSignupRecord(opEventId: string, internalUserId: string, signedAt: Date): Promise<void> {
+    await prisma.bd_op_signup.upsert({
+        where: {
+            opEventId_userId: { opEventId, userId: internalUserId },
+        },
+        create: { opEventId, userId: internalUserId, signedAt },
+        update: { signedAt },
+    });
+}
+
+async function removeSignupRecord(opEventId: string, internalUserId: string): Promise<void> {
+    await prisma.bd_op_signup.deleteMany({
+        where: { opEventId, userId: internalUserId },
+    });
+}
+
+function removeSignupFromMemory(signupStore: SignupStore, messageId: string, userId: string): void {
     const entries = signupStore.get(messageId);
     if (!entries) return;
     signupStore.set(
         messageId,
         entries.filter((e) => e.userId !== userId),
     );
+}
+
+async function removeSignupForUser(
+    signupStore: SignupStore,
+    messageId: string,
+    discordUserId: string,
+    opEventId?: string,
+    internalUserId?: string,
+): Promise<void> {
+    removeSignupFromMemory(signupStore, messageId, discordUserId);
+    if (opEventId && internalUserId) {
+        await removeSignupRecord(opEventId, internalUserId);
+    }
+}
+
+function resolveSignupExpiresAt(messageId: string, message?: Message, postContext?: SignupPostContext): number {
+    const stored = mainOpSignupExpiryStore.get(messageId);
+    if (stored !== undefined) return stored;
+    if (postContext?.signupClosesAt) return postContext.signupClosesAt;
+    if (message) return message.createdTimestamp + MAINOP_SIGNUP_DURATION_MS;
+    return Date.now();
+}
+
+function buildEphemeralUnLoaComponents(announcementMessageId: string): ActionRowBuilder<ButtonBuilder>[] {
+    return [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+                .setCustomId(`${MAINOP_UNLOA_BUTTON_PREFIX}${announcementMessageId}`)
+                .setLabel("UnLOA")
+                .setStyle(ButtonStyle.Secondary),
+        ),
+    ];
+}
+
+/** @deprecated Use {@link removeSignupForUser} when an opEventId is available. */
+function removeSignup(signupStore: SignupStore, messageId: string, userId: string): void {
+    removeSignupFromMemory(signupStore, messageId, userId);
 }
 
 async function resolveMemberDisplayName(guild: Guild, userId: string): Promise<string> {
@@ -567,8 +666,9 @@ async function buildOpEmbed(
     calendarEvent: OpEventSnapshot | null,
     defaultOpImageUrl: string = DEFAULT_OP_IMAGE_URL,
 ): Promise<EmbedBuilder> {
-    const entries = getSignupEntries(signupStore, messageId);
-    const postContext = signupPostContextStore.get(messageId);
+    const postContext =
+        signupPostContextStore.get(messageId) ?? (await ensurePostContextForMessage(messageId)) ?? undefined;
+    const entries = await resolveSignupEntries(messageId, postContext, signupStore);
 
     const embed = new EmbedBuilder()
         .setTitle(postContext?.title ?? "Op Day!")
@@ -671,10 +771,6 @@ function buildSignupComponents(signupsOpen: boolean, loaEnabled: boolean): Actio
                 .setCustomId(MAINOP_LOA_BUTTON_ID)
                 .setLabel("LOA")
                 .setStyle(ButtonStyle.Danger),
-            new ButtonBuilder()
-                .setCustomId(MAINOP_UNLOA_BUTTON_ID)
-                .setLabel("UnLOA")
-                .setStyle(ButtonStyle.Secondary),
         );
     }
     return [row];
@@ -699,11 +795,12 @@ async function refreshSignupAnnouncementMessage(
     guild: Guild,
     config: IConfig,
 ): Promise<void> {
-    const postContext = signupPostContextStore.get(messageId);
+    const postContext =
+        signupPostContextStore.get(messageId) ?? (await ensurePostContextForMessage(messageId));
     if (!postContext) return;
 
     const calendarEvent = postContext.opEventId ? await fetchCalendarEventForContext(postContext) : null;
-    const expiresAt = mainOpSignupExpiryStore.get(messageId) ?? postContext.signupClosesAt ?? Date.now();
+    const expiresAt = resolveSignupExpiresAt(messageId, message, postContext);
     const now = Date.now();
     const signupsOpen = mainOpSignupExpiryStore.has(messageId) && now < expiresAt;
     const embed = await buildOpEmbed(
@@ -765,7 +862,8 @@ async function lockMainOpMessage(
         mainOpSignupTimeoutStore.delete(messageId);
     }
 
-    const postContext = signupPostContextStore.get(messageId);
+    const postContext =
+        signupPostContextStore.get(messageId) ?? (await ensurePostContextForMessage(messageId));
     const expiresAt = mainOpSignupExpiryStore.get(messageId) ?? Date.now();
 
     try {
@@ -1161,6 +1259,8 @@ export async function handleMainOpSignup(
     }
 
     try {
+        const postContext = await ensurePostContextForMessage(messageId);
+
         const dbUser = await prisma.user.findUnique({
             where: { discordId: interaction.user.id },
             include: { bd_servicerecord: true },
@@ -1175,9 +1275,8 @@ export async function handleMainOpSignup(
         }
 
         const now = Date.now();
-        const expiresAt = mainOpSignupExpiryStore.get(messageId);
-        if (expiresAt !== undefined && now >= expiresAt) {
-            const postContext = signupPostContextStore.get(messageId);
+        const expiresAt = resolveSignupExpiresAt(messageId, interaction.message, postContext ?? undefined);
+        if (mainOpSignupExpiryStore.has(messageId) && now >= expiresAt) {
             const calendarEvent = postContext ? await fetchCalendarEventForContext(postContext) : null;
             await lockMainOpMessage(interaction.message, signupStore, guild, config, calendarEvent);
             await interaction.reply({
@@ -1187,13 +1286,16 @@ export async function handleMainOpSignup(
             return;
         }
 
-        const entries = signupStore.get(messageId) ?? [];
-        if (!entries.some((e) => e.userId === interaction.user.id)) {
-            entries.push({ userId: interaction.user.id, signedAt: now });
-            signupStore.set(messageId, entries);
+        if (postContext?.opEventId) {
+            await addSignupRecord(postContext.opEventId, dbUser.id, new Date(now));
+        } else {
+            const entries = signupStore.get(messageId) ?? [];
+            if (!entries.some((e) => e.userId === interaction.user.id)) {
+                entries.push({ userId: interaction.user.id, signedAt: now });
+                signupStore.set(messageId, entries);
+            }
         }
 
-        const postContext = signupPostContextStore.get(messageId);
         if (postContext?.opEventId) {
             await clearUserOpLoa(postContext.opEventId, interaction.user.id, guild, config);
         }
@@ -1220,7 +1322,8 @@ export async function handleMainOpLoaButton(
     if (interaction.customId !== MAINOP_LOA_BUTTON_ID) return;
     if (!interaction.message?.id) return;
 
-    const postContext = signupPostContextStore.get(interaction.message.id);
+    const messageId = interaction.message.id;
+    const postContext = await ensurePostContextForMessage(messageId);
     if (!postContext?.loaEnabled || !postContext.opEventId) {
         await interaction.reply({ content: "LOA is not available for this post.", flags: MessageFlags.Ephemeral });
         return;
@@ -1250,7 +1353,8 @@ export async function handleMainOpLoaButton(
         });
         if (existing) {
             await interaction.reply({
-                content: "You have already submitted LOA for this operation. Use **UnLOA** to retract it.",
+                content: "You already have an LOA on file for this operation.",
+                components: buildEphemeralUnLoaComponents(messageId),
                 flags: MessageFlags.Ephemeral,
             });
             return;
@@ -1258,7 +1362,7 @@ export async function handleMainOpLoaButton(
     }
 
     const modal = new ModalBuilder()
-        .setCustomId(`${MAINOP_LOA_MODAL_PREFIX}${interaction.message.id}`)
+        .setCustomId(`${MAINOP_LOA_MODAL_PREFIX}${messageId}`)
         .setTitle("Leave of Absence");
 
     const reasonInput = new TextInputBuilder()
@@ -1286,7 +1390,7 @@ export async function handleMainOpLoaModal(
         return;
     }
 
-    const postContext = signupPostContextStore.get(messageId);
+    const postContext = await ensurePostContextForMessage(messageId);
     if (!postContext?.loaEnabled || !postContext.opEventId) {
         await interaction.reply({ content: "LOA is not available for this post.", flags: MessageFlags.Ephemeral });
         return;
@@ -1353,15 +1457,22 @@ export async function handleMainOpLoaModal(
 
         await syncLoaBoardForOp(postContext.opEventId, guild, config);
 
-        removeSignup(signupStore, messageId, interaction.user.id);
+        await removeSignupForUser(
+            signupStore,
+            messageId,
+            interaction.user.id,
+            postContext.opEventId,
+            dbUser.id,
+        );
 
-        const signupMessage = interaction.message ?? (await interaction.channel?.messages.fetch(messageId).catch(() => null));
+        const signupMessage = await interaction.channel?.messages.fetch(messageId).catch(() => null);
         if (signupMessage) {
             await refreshSignupAnnouncementMessage(signupMessage, messageId, signupStore, guild, config);
         }
 
         await interaction.reply({
             content: "Your LOA has been recorded and you were removed from the signup roster.",
+            components: buildEphemeralUnLoaComponents(messageId),
             flags: MessageFlags.Ephemeral,
         });
     } catch (err) {
@@ -1385,17 +1496,18 @@ export async function handleMainOpUnLoaButton(
     signupStore: SignupStore,
     config: IConfig,
 ): Promise<void> {
-    if (interaction.customId !== MAINOP_UNLOA_BUTTON_ID) return;
-    if (!interaction.message?.id) return;
+    if (!interaction.customId.startsWith(MAINOP_UNLOA_BUTTON_PREFIX)) return;
 
-    const messageId = interaction.message.id;
+    const announcementMessageId = interaction.customId.slice(MAINOP_UNLOA_BUTTON_PREFIX.length);
+    if (!announcementMessageId) return;
+
     const guild = interaction.guild;
     if (!guild) {
         await interaction.reply({ content: "This must be used in a server.", flags: MessageFlags.Ephemeral });
         return;
     }
 
-    const postContext = signupPostContextStore.get(messageId);
+    const postContext = await ensurePostContextForMessage(announcementMessageId);
     if (!postContext?.loaEnabled || !postContext.opEventId) {
         await interaction.reply({ content: "LOA is not available for this post.", flags: MessageFlags.Ephemeral });
         return;
@@ -1419,7 +1531,16 @@ export async function handleMainOpUnLoaButton(
             return;
         }
 
-        await refreshSignupAnnouncementMessage(interaction.message, messageId, signupStore, guild, config);
+        const announcementMessage = await interaction.channel?.messages.fetch(announcementMessageId).catch(() => null);
+        if (announcementMessage) {
+            await refreshSignupAnnouncementMessage(
+                announcementMessage,
+                announcementMessageId,
+                signupStore,
+                guild,
+                config,
+            );
+        }
 
         await interaction.reply({
             content: "Your LOA has been retracted.",
@@ -1431,6 +1552,143 @@ export async function handleMainOpUnLoaButton(
             content: "Something went wrong while retracting your LOA.",
             flags: MessageFlags.Ephemeral,
         });
+    }
+}
+
+export async function purgeEndedOpSignups(signupStore?: SignupStore): Promise<number> {
+    const now = new Date();
+    const endedOps = await prisma.bd_op_event.findMany({
+        where: {
+            endUtc: { lt: now },
+            bd_op_signup: { some: {} },
+        },
+        select: { id: true, discordSignupMessageId: true },
+    });
+
+    if (endedOps.length === 0) return 0;
+
+    let total = 0;
+    for (const op of endedOps) {
+        const deleted = await prisma.bd_op_signup.deleteMany({ where: { opEventId: op.id } });
+        total += deleted.count;
+        if (signupStore && op.discordSignupMessageId) {
+            signupStore.set(op.discordSignupMessageId, []);
+        }
+    }
+
+    if (total > 0) {
+        Logger.logEvent("MainOp", "Purged signup records for ended operations", {
+            opCount: endedOps.length,
+            signupCount: total,
+        });
+    }
+
+    return total;
+}
+
+async function getActiveOrUpcomingMainOpEvent(): Promise<OpEventSnapshot | null> {
+    const upcoming = await getUpcomingMainOpEvent();
+    if (upcoming) return upcoming;
+
+    const now = new Date();
+    return prisma.bd_op_event.findFirst({
+        where: {
+            cancelled: false,
+            opType: { in: [OpType.CAMPAIGN, OpType.SIDE_OPERATION] },
+            startUtc: { lte: now },
+            endUtc: { gte: now },
+        },
+        orderBy: { startUtc: "desc" },
+        select: opEventSelect,
+    });
+}
+
+export async function clearOpSignupsForEvent(
+    opEventId: string,
+    signupStore: SignupStore,
+    guild: Guild,
+    config: IConfig,
+): Promise<{ deletedCount: number; messageRefreshed: boolean }> {
+    const deleted = await prisma.bd_op_signup.deleteMany({ where: { opEventId } });
+
+    const event = await prisma.bd_op_event.findUnique({
+        where: { id: opEventId },
+        select: { discordSignupMessageId: true, ...opEventSelect },
+    });
+
+    let messageRefreshed = false;
+    const messageId = event?.discordSignupMessageId?.trim();
+    if (messageId) {
+        signupStore.set(messageId, []);
+
+        const channelId = resolveAnnouncementsChannelId(config);
+        if (channelId) {
+            const channel = await guild.channels.fetch(channelId).catch(() => null);
+            if (channel instanceof TextChannel) {
+                const message = await channel.messages.fetch(messageId).catch(() => null);
+                if (message) {
+                    await refreshSignupAnnouncementMessage(message, messageId, signupStore, guild, config);
+                    messageRefreshed = true;
+                }
+            }
+        }
+    }
+
+    Logger.logEvent("MainOp", "Cleared op signups", {
+        opEventId,
+        deletedCount: deleted.count,
+        messageRefreshed,
+    });
+
+    return { deletedCount: deleted.count, messageRefreshed };
+}
+
+export async function handleClearSignups(
+    interaction: ChatInputCommandInteraction,
+    signupStore: SignupStore,
+    config: IConfig,
+): Promise<void> {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const guild = interaction.guild;
+    if (!guild) {
+        await interaction.editReply("This command can only be used in a server.");
+        return;
+    }
+
+    const scope = interaction.options.getString("scope") ?? "current";
+
+    try {
+        if (scope === "ended") {
+            const purged = await purgeEndedOpSignups(signupStore);
+            await interaction.editReply(
+                purged > 0
+                    ? `Removed **${purged}** signup record(s) from ended operations.`
+                    : "No signup records found on ended operations.",
+            );
+            return;
+        }
+
+        const event = await getActiveOrUpcomingMainOpEvent();
+        if (!event) {
+            await interaction.editReply("No active or upcoming main/campaign operation found.");
+            return;
+        }
+
+        const { deletedCount, messageRefreshed } = await clearOpSignupsForEvent(
+            event.id,
+            signupStore,
+            guild,
+            config,
+        );
+
+        const refreshNote = messageRefreshed ? " Announcement embed updated." : "";
+        await interaction.editReply(
+            `Cleared **${deletedCount}** signup(s) for **${event.title}**.${refreshNote}`,
+        );
+    } catch (err) {
+        Logger.logError("ClearSignups", err);
+        await interaction.editReply("Failed to clear signups.");
     }
 }
 
