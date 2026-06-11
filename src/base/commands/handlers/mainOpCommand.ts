@@ -4,8 +4,10 @@ import {
     ButtonInteraction,
     ButtonStyle,
     ChatInputCommandInteraction,
+    Collection,
     EmbedBuilder,
     Guild,
+    GuildEmoji,
     Message,
     MessageFlags,
     ModalBuilder,
@@ -75,7 +77,7 @@ const MAINOP_UNLOA_BUTTON_PREFIX = "mainop_unloa:";
 const MAINOP_LOA_MODAL_PREFIX = "mainop_loa_modal:";
 /** Fallback when no calendar end time exists (e.g. game night). */
 const SIGNUP_FALLBACK_DURATION_MS = 12 * 60 * 60 * 1000;
-const MAINOP_SCHEDULE_LEAD_MS = 12 * 60 * 60 * 1000;
+const ZEUS_CUSTOM_EMOJI_NAME = "zeus";
 /** Node setTimeout max delay (~24.8 days). Longer locks are re-armed in chunks. */
 const MAX_SET_TIMEOUT_MS = 2_147_483_647;
 
@@ -281,8 +283,15 @@ export async function getUpcomingFunOpEvent(): Promise<OpEventSnapshot | null> {
     return event;
 }
 
+/** 00:00 UTC on the calendar day of the event's `startUtc`. */
+function getUtcMidnightOnEventDay(startUtc: Date): Date {
+    return new Date(
+        Date.UTC(startUtc.getUTCFullYear(), startUtc.getUTCMonth(), startUtc.getUTCDate()),
+    );
+}
+
 export function getMainOpScheduledPostTime(event: OpEventSnapshot, from: Date = new Date()): Date {
-    const target = new Date(event.startUtc.getTime() - MAINOP_SCHEDULE_LEAD_MS);
+    const target = getUtcMidnightOnEventDay(event.startUtc);
     return target.getTime() > from.getTime() ? target : from;
 }
 
@@ -297,16 +306,37 @@ export async function getNextScheduledMainOpPostTime(from: Date = new Date()): P
     return getMainOpScheduledPostTime(event, from);
 }
 
-function buildZeusFieldValue(event: OpEventSnapshot | null): string | null {
+function formatGuildEmojiLabel(
+    emojiName: string,
+    label: string,
+    emojis?: Collection<string, GuildEmoji>,
+): string {
+    const emoji = emojis?.find((item) => item.name === emojiName);
+    if (emoji) return `${emoji.toString()} ${label}`;
+    return `:${emojiName}: ${label}`;
+}
+
+function buildZeusEmbedField(
+    event: OpEventSnapshot | null,
+    emojis?: Collection<string, GuildEmoji>,
+): { name: string; value: string } | null {
     if (!event) return null;
     const primary = event.zeusName?.trim();
     const secondary = event.secondaryZeusName?.trim();
     if (!primary && !secondary) return null;
+
+    const zeusLabel = formatGuildEmojiLabel(ZEUS_CUSTOM_EMOJI_NAME, "Zeus", emojis);
     if (primary && secondary) {
-        return `**Zeus (2/2)**\n> ${primary}\n> ${secondary}`;
+        return {
+            name: `${zeusLabel} (2/2)`,
+            value: `> ${primary}\n> ${secondary}`,
+        };
     }
     const name = primary ?? secondary!;
-    return `**Zeus (1/1)**\n> ${name}`;
+    return {
+        name: `${zeusLabel} (1/1)`,
+        value: `> ${name}`,
+    };
 }
 
 function countZeusSlots(event: OpEventSnapshot | null): number {
@@ -708,7 +738,11 @@ async function formatRolePrefix(guild: Guild, roleId: string): Promise<string> {
     return "";
 }
 
-async function buildSquadEmojiTitleMap(guild: Guild, roleMappings: IRoleMappings): Promise<Map<string, string>> {
+async function buildSquadEmojiTitleMap(
+    guild: Guild,
+    roleMappings: IRoleMappings,
+    guildEmojis?: Collection<string, GuildEmoji>,
+): Promise<Map<string, string>> {
     const map = new Map<string, string>();
 
     for (const squadName of squadMappings.squadOrder) {
@@ -726,17 +760,7 @@ async function buildSquadEmojiTitleMap(guild: Guild, roleMappings: IRoleMappings
         const emojiMatch = emojiEntries.find(([, targetSquad]) => targetSquad === squadName);
         if (emojiMatch) {
             const [emojiName] = emojiMatch;
-            try {
-                const emojis = await guild.emojis.fetch();
-                const emoji = emojis.find((item) => item.name === emojiName);
-                if (emoji) {
-                    map.set(squadName, `${emoji.toString()} ${squadName}`);
-                    continue;
-                }
-            } catch {
-                // ignore
-            }
-            map.set(squadName, `:${emojiName}: ${squadName}`);
+            map.set(squadName, formatGuildEmojiLabel(emojiName, squadName, guildEmojis));
             continue;
         }
 
@@ -782,9 +806,16 @@ async function buildOpEmbed(
         },
     );
 
-    const zeusValue = buildZeusFieldValue(calendarEvent);
-    if (zeusValue) {
-        embed.addFields({ name: "Zeus", value: zeusValue, inline: false });
+    let guildEmojis: Collection<string, GuildEmoji> | undefined;
+    try {
+        guildEmojis = await guild.emojis.fetch();
+    } catch {
+        guildEmojis = undefined;
+    }
+
+    const zeusField = buildZeusEmbedField(calendarEvent, guildEmojis);
+    if (zeusField) {
+        embed.addFields({ name: zeusField.name, value: zeusField.value, inline: false });
     }
 
     const rosterData = await resolveSignupRosterData(guild, entries);
@@ -804,7 +835,7 @@ async function buildOpEmbed(
     }
 
     const squadMembers = new Map<string, string[]>();
-    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings);
+    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings, guildEmojis);
 
     for (const squadName of squadMappings.squadOrder) {
         squadMembers.set(squadName, []);
@@ -833,14 +864,184 @@ async function buildOpEmbed(
 
     for (const squadName of orderedSquads) {
         const members = squadMembers.get(squadName) ?? [];
+        const squadTitle = squadEmojiTitles.get(squadName) ?? squadName;
         embed.addFields({
-            name: squadEmojiTitles.get(squadName) ?? squadName,
+            name: `${squadTitle} (${members.length})`,
             value: members.length > 0 ? members.join("\n") : "No signups yet.",
             inline: true,
         });
     }
 
     return embed;
+}
+
+async function buildSignupRosterExportEmbed(
+    guild: Guild,
+    calendarEvent: OpEventSnapshot,
+    roleMappings: IRoleMappings,
+    announcementUrl: string | null,
+): Promise<EmbedBuilder> {
+    const rows = await prisma.bd_op_signup.findMany({
+        where: { opEventId: calendarEvent.id },
+        include: {
+            User: {
+                select: { discordId: true },
+                include: { bd_servicerecord: true },
+            },
+        },
+        orderBy: { signedAt: "asc" },
+    });
+
+    const entries: SignupEntry[] = [];
+    for (const row of rows) {
+        const discordId = row.User.discordId;
+        if (discordId) {
+            entries.push({ userId: discordId, signedAt: row.signedAt.getTime() });
+        }
+    }
+
+    const rosterTotal = entries.length + countZeusSlots(calendarEvent);
+    const opLabel =
+        calendarEvent.opType === OpType.FUN_OPERATION
+            ? `Fun OP | ${calendarEvent.title}`
+            : calendarEvent.opType === OpType.CAMPAIGN
+              ? `Campaign OP | ${calendarEvent.title}`
+              : `Main OP | ${calendarEvent.title}`;
+
+    const descriptionParts = [
+        `${buildDiscordTimestamp(calendarEvent.startUtc)} – ${buildDiscordTimestamp(calendarEvent.endUtc)}`,
+    ];
+    if (announcementUrl) {
+        descriptionParts.push(`[View announcement](${announcementUrl})`);
+    }
+
+    const embed = new EmbedBuilder()
+        .setTitle(`Signup roster export | ${opLabel}`)
+        .setDescription(descriptionParts.join("\n"))
+        .setColor(0x3498db)
+        .setFooter({ text: `Final roster: ${rosterTotal} (${entries.length} signup(s) + ${countZeusSlots(calendarEvent)} Zeus)` })
+        .setTimestamp();
+
+    let guildEmojis: Collection<string, GuildEmoji> | undefined;
+    try {
+        guildEmojis = await guild.emojis.fetch();
+    } catch {
+        guildEmojis = undefined;
+    }
+
+    const zeusField = buildZeusEmbedField(calendarEvent, guildEmojis);
+    if (zeusField) {
+        embed.addFields({ name: zeusField.name, value: zeusField.value, inline: false });
+    }
+
+    if (entries.length === 0) {
+        embed.addFields({
+            name: "Signups",
+            value: "No player signups were recorded for this operation.",
+            inline: false,
+        });
+        return embed;
+    }
+
+    const rosterData = await resolveSignupRosterData(guild, entries);
+    const squadMembers = new Map<string, string[]>();
+    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings, guildEmojis);
+
+    for (const squadName of squadMappings.squadOrder) {
+        squadMembers.set(squadName, []);
+    }
+
+    for (const entry of entries) {
+        const roster = rosterData.get(entry.userId);
+        const squadName = mapAssignmentToSquad(roster?.assignment);
+        const displayName = roster?.displayName ?? `<@${entry.userId}>`;
+        if (!squadMembers.has(squadName)) {
+            squadMembers.set(squadName, []);
+        }
+        squadMembers.get(squadName)!.push(`> ${displayName}`);
+    }
+
+    const displayedSquads = new Set<string>(squadMappings.squadOrder);
+    for (const [squadName] of squadMembers) {
+        displayedSquads.add(squadName);
+    }
+
+    const orderedSquads = [
+        ...squadMappings.squadOrder,
+        ...Array.from(displayedSquads).filter((name) => !squadMappings.squadOrder.includes(name)),
+    ];
+
+    for (const squadName of orderedSquads) {
+        const members = squadMembers.get(squadName) ?? [];
+        if (members.length === 0) continue;
+        const squadTitle = squadEmojiTitles.get(squadName) ?? squadName;
+        embed.addFields({
+            name: `${squadTitle} (${members.length})`,
+            value: members.join("\n"),
+            inline: true,
+        });
+    }
+
+    return embed;
+}
+
+async function postSignupRosterExportIfNeeded(
+    opEventId: string,
+    guild: Guild,
+    config: IConfig,
+    calendarEvent: OpEventSnapshot,
+    announcementMessageId?: string,
+): Promise<boolean> {
+    const logsChannelId = config.channels.logs.trim();
+    if (!logsChannelId) {
+        Logger.logEvent("MainOp", "Signup roster export skipped — logs channel not configured", { opEventId });
+        return false;
+    }
+
+    const claimed = await prisma.bd_op_event.updateMany({
+        where: { id: opEventId, signupRosterExportedAt: null },
+        data: { signupRosterExportedAt: new Date() },
+    });
+    if (claimed.count === 0) return false;
+
+    const logsChannel = await guild.channels.fetch(logsChannelId).catch(() => null);
+    if (!(logsChannel instanceof TextChannel)) {
+        await prisma.bd_op_event.update({
+            where: { id: opEventId },
+            data: { signupRosterExportedAt: null },
+        });
+        Logger.logEvent("MainOp", "Signup roster export skipped — logs channel unavailable", { opEventId });
+        return false;
+    }
+
+    let announcementUrl: string | null = null;
+    if (announcementMessageId) {
+        const announcementsChannelId = resolveAnnouncementsChannelId(config);
+        if (announcementsChannelId) {
+            announcementUrl = messageUrl(guild.id, announcementsChannelId, announcementMessageId);
+        }
+    }
+
+    try {
+        const embed = await buildSignupRosterExportEmbed(
+            guild,
+            calendarEvent,
+            config.roleMappings,
+            announcementUrl,
+        );
+        await logsChannel.send({ embeds: [embed] });
+
+        const signupCount = await prisma.bd_op_signup.count({ where: { opEventId } });
+        Logger.logEvent("MainOp", "Signup roster exported to logs", { opEventId, signupCount });
+        return true;
+    } catch (err) {
+        await prisma.bd_op_event.update({
+            where: { id: opEventId },
+            data: { signupRosterExportedAt: null },
+        });
+        Logger.logError("SignupRosterExport", err);
+        return false;
+    }
 }
 
 function buildSignupComponents(signupsOpen: boolean, loaEnabled: boolean): ActionRowBuilder<ButtonBuilder>[] {
@@ -975,6 +1176,13 @@ async function lockMainOpMessage(
             Logger.logError("MainOpLock", err);
         }
     });
+
+    signupStore.set(messageId, []);
+
+    const opEventId = postContext?.opEventId ?? calendarEvent?.id;
+    if (opEventId && calendarEvent) {
+        await postSignupRosterExportIfNeeded(opEventId, guild, config, calendarEvent, messageId);
+    }
 
     mainOpSignupExpiryStore.delete(messageId);
     if (postContext) {
@@ -1681,7 +1889,8 @@ export async function handleMainOpUnLoaButton(
     }
 }
 
-export async function purgeEndedOpSignups(
+/** Lock ended announcements, export roster to logs, clear in-memory cache — DB signups are kept. */
+export async function finalizeEndedOpSignups(
     signupStore?: SignupStore,
     guild?: Guild,
     config?: IConfig,
@@ -1690,9 +1899,63 @@ export async function purgeEndedOpSignups(
     const endedOps = await prisma.bd_op_event.findMany({
         where: {
             endUtc: { lt: now },
-            bd_op_signup: { some: {} },
+            discordSignupMessageId: { not: null },
+            signupRosterExportedAt: null,
         },
         select: { discordSignupMessageId: true, ...opEventSelect },
+    });
+
+    if (endedOps.length === 0) return 0;
+
+    let finalized = 0;
+    for (const op of endedOps) {
+        const messageId = op.discordSignupMessageId?.trim();
+        if (!messageId) continue;
+
+        if (signupStore) {
+            signupStore.set(messageId, []);
+        }
+
+        if (!guild || !config) continue;
+
+        const channelId = resolveAnnouncementsChannelId(config);
+        if (!channelId) continue;
+        const channel = await guild.channels.fetch(channelId).catch(() => null);
+        if (!(channel instanceof TextChannel)) continue;
+        const message = await channel.messages.fetch(messageId).catch(() => null);
+        if (!message) continue;
+
+        const calendarEvent: OpEventSnapshot = {
+            id: op.id,
+            title: op.title,
+            description: op.description,
+            startUtc: op.startUtc,
+            endUtc: op.endUtc,
+            opType: op.opType,
+            zeusName: op.zeusName,
+            secondaryZeusName: op.secondaryZeusName,
+            opImageUrl: op.opImageUrl,
+        };
+        await lockMainOpMessage(message, signupStore ?? new Map(), guild, config, calendarEvent);
+        finalized++;
+    }
+
+    if (finalized > 0) {
+        Logger.logEvent("MainOp", "Finalized ended operation signups", { opCount: finalized });
+    }
+
+    return finalized;
+}
+
+/** Admin-only: delete persisted signup rows for ended operations. */
+export async function deleteEndedOpSignupRecords(signupStore?: SignupStore): Promise<number> {
+    const now = new Date();
+    const endedOps = await prisma.bd_op_event.findMany({
+        where: {
+            endUtc: { lt: now },
+            bd_op_signup: { some: {} },
+        },
+        select: { id: true, discordSignupMessageId: true },
     });
 
     if (endedOps.length === 0) return 0;
@@ -1701,39 +1964,14 @@ export async function purgeEndedOpSignups(
     for (const op of endedOps) {
         const deleted = await prisma.bd_op_signup.deleteMany({ where: { opEventId: op.id } });
         total += deleted.count;
-
         const messageId = op.discordSignupMessageId?.trim();
-        if (!messageId) continue;
-
-        if (signupStore) {
+        if (signupStore && messageId) {
             signupStore.set(messageId, []);
-        }
-
-        if (guild && config) {
-            const channelId = resolveAnnouncementsChannelId(config);
-            if (!channelId) continue;
-            const channel = await guild.channels.fetch(channelId).catch(() => null);
-            if (!(channel instanceof TextChannel)) continue;
-            const message = await channel.messages.fetch(messageId).catch(() => null);
-            if (!message) continue;
-
-            const calendarEvent: OpEventSnapshot = {
-                id: op.id,
-                title: op.title,
-                description: op.description,
-                startUtc: op.startUtc,
-                endUtc: op.endUtc,
-                opType: op.opType,
-                zeusName: op.zeusName,
-                secondaryZeusName: op.secondaryZeusName,
-                opImageUrl: op.opImageUrl,
-            };
-            await lockMainOpMessage(message, signupStore ?? new Map(), guild, config, calendarEvent);
         }
     }
 
     if (total > 0) {
-        Logger.logEvent("MainOp", "Purged signup records for ended operations", {
+        Logger.logEvent("MainOp", "Deleted signup records for ended operations", {
             opCount: endedOps.length,
             signupCount: total,
         });
@@ -2061,10 +2299,10 @@ export async function handleClearSignups(
 
     try {
         if (scope === "ended") {
-            const purged = await purgeEndedOpSignups(signupStore, guild, config);
+            const deleted = await deleteEndedOpSignupRecords(signupStore);
             await interaction.editReply(
-                purged > 0
-                    ? `Removed **${purged}** signup record(s) from ended operations.`
+                deleted > 0
+                    ? `Deleted **${deleted}** persisted signup record(s) from ended operations.`
                     : "No signup records found on ended operations.",
             );
             return;
@@ -2108,7 +2346,7 @@ export async function handleCheckNextMainPost(interaction: ChatInputCommandInter
         const opLabel = event ? ` for **${event.title}**` : "";
 
         await interaction.editReply(
-            `Next scheduled main op signup post${opLabel}: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)})`,
+            `Next scheduled main op signup post${opLabel}: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)}) — posts at **00:00 UTC** on the day of the operation.`,
         );
     } catch (err) {
         Logger.logError("CheckNextMainPost", err);

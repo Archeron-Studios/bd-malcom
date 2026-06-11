@@ -334,6 +334,7 @@ model bd_op_event {
   opImageUrl                             String?
   discordSignupMessageId                 String?
   discordLoaBoardMessageId               String?
+  signupRosterExportedAt                 DateTime?          @db.Timestamptz(6)
   tourId                                 String?
   category                               OpEventCategory    @default(ARMA_OP)
   bd_op_attendance                       bd_op_attendance[]

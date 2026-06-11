@@ -24,7 +24,7 @@ import {
     handleCheckNextMainPost,
     handleClearSignups,
     handleResetAnnouncement,
-    purgeEndedOpSignups,
+    finalizeEndedOpSignups,
     rehydrateSignupAnnouncementState,
     type SignupEntry,
 } from "../commands/handlers/mainOpCommand.js";
@@ -650,15 +650,15 @@ export default class CustomClient extends Client implements ICustomClient {
         }
         if (!this.config.features.operationCommandsEnabled) return;
 
-        const runPurge = () => {
+        const runFinalize = () => {
             const guild = this.guilds.cache.get(this.config.guildId);
-            void purgeEndedOpSignups(this.mainOpSignupStore, guild ?? undefined, this.config).catch((err) => {
-                Logger.logError("SignupPurge", err);
+            void finalizeEndedOpSignups(this.mainOpSignupStore, guild ?? undefined, this.config).catch((err) => {
+                Logger.logError("SignupFinalize", err);
             });
         };
 
-        runPurge();
-        this.signupPurgeIntervalHandle = setInterval(runPurge, 60 * 60 * 1000);
+        runFinalize();
+        this.signupPurgeIntervalHandle = setInterval(runFinalize, 60 * 60 * 1000);
     }
 
     private clearRoleSyncTimers(): void {
