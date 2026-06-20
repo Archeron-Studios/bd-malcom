@@ -3,6 +3,7 @@ import type { IConfig, IRoleMappings, IBotSettings, INicknameSyncSettings } from
 import {
     DEFAULT_NICKNAME_SYNC_SETTINGS,
     DEFAULT_OP_IMAGE_URL,
+    DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS,
     DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS,
 } from '../interfaces/iConfig.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
@@ -61,6 +62,7 @@ function defaultBotSettingsFromEnv(): IBotSettings {
         operations: {
             defaultOpImageUrl: process.env.DEFAULT_OP_IMAGE_URL?.trim() || DEFAULT_OP_IMAGE_URL,
             signupAnnouncementPingRoleIds: { ...DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS },
+            scheduledMainOpPostLeadHours: DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS,
         },
     };
 }
@@ -203,16 +205,28 @@ function parseSignupAnnouncementPingRoleIds(raw: unknown): IBotSettings['operati
     };
 }
 
+function clampScheduledMainOpPostLeadHours(hours: number): number {
+    if (!Number.isFinite(hours)) return DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS;
+    return Math.min(168, Math.max(1, Math.round(hours)));
+}
+
 function parseOperations(raw: unknown): IBotSettings['operations'] {
     const fallback = {
         defaultOpImageUrl: DEFAULT_OP_IMAGE_URL,
         signupAnnouncementPingRoleIds: { ...DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS },
+        scheduledMainOpPostLeadHours: DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS,
     };
     if (!isRecord(raw)) return fallback;
     const url = typeof raw.defaultOpImageUrl === 'string' ? raw.defaultOpImageUrl.trim() : '';
+    const leadRaw = raw.scheduledMainOpPostLeadHours;
+    const scheduledMainOpPostLeadHours =
+        typeof leadRaw === 'number'
+            ? clampScheduledMainOpPostLeadHours(leadRaw)
+            : DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS;
     return {
         defaultOpImageUrl: url || DEFAULT_OP_IMAGE_URL,
         signupAnnouncementPingRoleIds: parseSignupAnnouncementPingRoleIds(raw.signupAnnouncementPingRoleIds),
+        scheduledMainOpPostLeadHours,
     };
 }
 
@@ -378,6 +392,7 @@ export class ConfigLoader {
                     fun: [...bot.operations.signupAnnouncementPingRoleIds.fun],
                     gamenight: [...bot.operations.signupAnnouncementPingRoleIds.gamenight],
                 },
+                scheduledMainOpPostLeadHours: bot.operations.scheduledMainOpPostLeadHours,
             },
             roleMappings: this.loadRoleMappings(),
         };

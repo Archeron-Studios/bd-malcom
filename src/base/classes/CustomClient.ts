@@ -266,7 +266,7 @@ export default class CustomClient extends Client implements ICustomClient {
                         });
                         break;
                     }
-                    await handleCheckNextMainPost(interaction);
+                    await handleCheckNextMainPost(interaction, this.config);
                     break;
                 case "clearsignups":
                     if (!this.config.features.operationCommandsEnabled) {
@@ -817,7 +817,7 @@ export default class CustomClient extends Client implements ICustomClient {
             return;
         }
         const scheduleNext = async () => {
-            const nextRun = await getNextScheduledMainOpPostTime(new Date());
+            const nextRun = await getNextScheduledMainOpPostTime(new Date(), this.config);
             if (!nextRun) {
                 console.log("[MainOpScheduler] No upcoming main/campaign op in calendar. Rechecking in 1 hour.");
                 this.mainOpScheduleTimeout = setTimeout(() => {

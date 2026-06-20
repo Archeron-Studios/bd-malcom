@@ -36,7 +36,7 @@ The admin web UI (`Settings` tab) updates those values via `/api/settings`.
 
 ### Operation alerts
 - Signup posts go to `channels.announcements` (falls back to `channels.mainop` if empty).
-- Scheduled main op posts fire at **00:00 UTC** on the op’s UTC calendar day when that is still **≥19 hours** before `startUtc`; otherwise **00:00 UTC the previous UTC day** (e.g. Sun 7pm EST / Mon 00:00 UTC op → post Sun 00:00 UTC; Mon 20:00 UTC op → post Mon 00:00 UTC).
+- Scheduled main op posts fire at **00:00 UTC** on the op’s UTC calendar day when that is still at least **`operations.scheduledMainOpPostLeadHours`** (default **19**) before `startUtc`; otherwise **00:00 UTC the previous UTC day**. Configurable in admin **Operation alerts** or `botSettings.json`.
 - Per-op LOA uses `channels.loa` and requires `permissions.bdcMemberRoleId`.
 - LOA records are stored in `bd_op_loa` (not `bd_f_eloa`, which is for extended LOA).
 

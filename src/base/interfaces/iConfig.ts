@@ -58,6 +58,9 @@ export const DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS: ISignupAnnouncementPingR
     gamenight: [],
 };
 
+/** Default minimum hours before `startUtc` when a scheduled main op signup post goes out. */
+export const DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS = 19;
+
 /** Persisted in `data/botSettings.json` — safe to edit via admin UI (no Discord token). */
 export interface IBotSettings {
     /**
@@ -95,6 +98,11 @@ export interface IBotSettings {
         defaultOpImageUrl: string;
         /** Role IDs pinged when a new signup announcement is posted, by post kind. */
         signupAnnouncementPingRoleIds: ISignupAnnouncementPingRoleIds;
+        /**
+         * Minimum hours before `startUtc` for a scheduled main/campaign signup post.
+         * Post time is 00:00 UTC on the op's UTC day if that meets this lead, else the prior UTC day.
+         */
+        scheduledMainOpPostLeadHours: number;
     };
 }
 
@@ -134,5 +142,6 @@ export interface IConfig {
     operations: {
         defaultOpImageUrl: string;
         signupAnnouncementPingRoleIds: ISignupAnnouncementPingRoleIds;
+        scheduledMainOpPostLeadHours: number;
     };
 }

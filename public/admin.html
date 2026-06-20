@@ -404,6 +404,15 @@
               </p>
             </div>
           </div>
+          <div class="row">
+            <div style="flex:1;min-width:min(100%,24rem);">
+              <label for="scheduledMainOpPostLeadHours">Scheduled main op post lead (hours)</label>
+              <input type="number" id="scheduledMainOpPostLeadHours" min="1" max="168" step="1" style="max-width:8rem;" />
+              <p class="hint" style="margin-bottom:0">
+                Minimum hours before <code>startUtc</code>. Post goes out at <strong>00:00 UTC</strong> on the op’s UTC day when that meets this lead, otherwise the prior UTC day (default <strong>19</strong> → Sun 7pm EST ops post Sun 00:00 UTC).
+              </p>
+            </div>
+          </div>
           <div class="row cols-2">
             <div>
               <label for="signupAnnouncementPingRoleIdsMain">Main / campaign op ping roles</label>
@@ -929,6 +938,11 @@
       if (defaultOpImageUrlEl) {
         defaultOpImageUrlEl.value = typeof ops.defaultOpImageUrl === 'string' ? ops.defaultOpImageUrl : '';
       }
+      const leadHoursEl = $('scheduledMainOpPostLeadHours');
+      if (leadHoursEl) {
+        leadHoursEl.value =
+          ops.scheduledMainOpPostLeadHours != null ? String(ops.scheduledMainOpPostLeadHours) : '19';
+      }
       const pingByKind = ops.signupAnnouncementPingRoleIds && typeof ops.signupAnnouncementPingRoleIds === 'object' && !Array.isArray(ops.signupAnnouncementPingRoleIds)
         ? ops.signupAnnouncementPingRoleIds
         : { main: ops.signupAnnouncementPingRoleIds || [], fun: [], gamenight: [] };
@@ -1001,6 +1015,12 @@
         },
         operations: {
           defaultOpImageUrl: $('defaultOpImageUrl') ? $('defaultOpImageUrl').value.trim() : '',
+          scheduledMainOpPostLeadHours: (() => {
+            const raw = $('scheduledMainOpPostLeadHours') ? $('scheduledMainOpPostLeadHours').value.trim() : '';
+            const n = raw === '' ? 19 : Number(raw);
+            if (!Number.isFinite(n)) throw new Error('Scheduled main op post lead must be a number of hours');
+            return Math.min(168, Math.max(1, Math.round(n)));
+          })(),
           signupAnnouncementPingRoleIds: {
             main: parseIdList($('signupAnnouncementPingRoleIdsMain') ? $('signupAnnouncementPingRoleIdsMain').value : ''),
             fun: parseIdList($('signupAnnouncementPingRoleIdsFun') ? $('signupAnnouncementPingRoleIdsFun').value : ''),

@@ -24,7 +24,7 @@ import { OpType } from "@prisma/client";
 import prisma from "../../classes/Database.js";
 import { Logger } from "../../classes/Logger.js";
 import type { IConfig, IRoleMappings } from "../../interfaces/iConfig.js";
-import { DEFAULT_OP_IMAGE_URL } from "../../interfaces/iConfig.js";
+import { DEFAULT_OP_IMAGE_URL, DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS } from "../../interfaces/iConfig.js";
 
 export interface SignupEntry {
     userId: string;
@@ -283,8 +283,6 @@ export async function getUpcomingFunOpEvent(): Promise<OpEventSnapshot | null> {
     return event;
 }
 
-/** Minimum lead time before `startUtc` when the scheduled signup post goes out. */
-const MAINOP_SCHEDULE_LEAD_MS = 19 * 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 00:00 UTC on the UTC calendar day containing `instant`. */
@@ -292,18 +290,25 @@ function getUtcMidnightContaining(instant: Date): Date {
     return new Date(Date.UTC(instant.getUTCFullYear(), instant.getUTCMonth(), instant.getUTCDate()));
 }
 
+function resolveScheduledMainOpPostLeadMs(config?: Pick<IConfig, "operations">): number {
+    const hours = config?.operations.scheduledMainOpPostLeadHours ?? DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS;
+    return hours * 60 * 60 * 1000;
+}
+
 /**
- * Scheduled post: 00:00 UTC on the op's UTC calendar day when that is still ≥19h before start,
+ * Scheduled post: 00:00 UTC on the op's UTC calendar day when that is still ≥ lead before start,
  * otherwise 00:00 UTC on the previous UTC calendar day.
- *
- * e.g. Sun 7pm EST stored as Mon 00:00 UTC → post Sun 00:00 UTC (~24h lead).
- * e.g. Mon 20:00 UTC → post Mon 00:00 UTC (20h lead), not the prior day's midnight.
  */
-export function getMainOpScheduledPostTime(event: OpEventSnapshot, from: Date = new Date()): Date {
+export function getMainOpScheduledPostTime(
+    event: OpEventSnapshot,
+    from: Date = new Date(),
+    config?: Pick<IConfig, "operations">,
+): Date {
+    const leadMs = resolveScheduledMainOpPostLeadMs(config);
     const opDayMidnight = getUtcMidnightContaining(event.startUtc);
     const msAfterOpDayMidnight = event.startUtc.getTime() - opDayMidnight.getTime();
     const target =
-        msAfterOpDayMidnight >= MAINOP_SCHEDULE_LEAD_MS
+        msAfterOpDayMidnight >= leadMs
             ? opDayMidnight
             : new Date(opDayMidnight.getTime() - ONE_DAY_MS);
     return target.getTime() > from.getTime() ? target : from;
@@ -314,10 +319,13 @@ export function getNextMainOpPostTime(from: Date = new Date()): Date {
     return from;
 }
 
-export async function getNextScheduledMainOpPostTime(from: Date = new Date()): Promise<Date | null> {
+export async function getNextScheduledMainOpPostTime(
+    from: Date = new Date(),
+    config?: Pick<IConfig, "operations">,
+): Promise<Date | null> {
     const event = await getUpcomingMainOpEvent();
     if (!event) return null;
-    return getMainOpScheduledPostTime(event, from);
+    return getMainOpScheduledPostTime(event, from, config);
 }
 
 function formatGuildEmojiLabel(
@@ -2345,11 +2353,14 @@ export async function handleClearSignups(
     }
 }
 
-export async function handleCheckNextMainPost(interaction: ChatInputCommandInteraction): Promise<void> {
+export async function handleCheckNextMainPost(
+    interaction: ChatInputCommandInteraction,
+    config: IConfig,
+): Promise<void> {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     try {
-        const nextPostTime = await getNextScheduledMainOpPostTime();
+        const nextPostTime = await getNextScheduledMainOpPostTime(new Date(), config);
         if (!nextPostTime) {
             await interaction.editReply("No upcoming main or campaign operation found in the calendar.");
             return;
@@ -2358,9 +2369,11 @@ export async function handleCheckNextMainPost(interaction: ChatInputCommandInter
         const event = await getUpcomingMainOpEvent();
         const ts = Math.floor(nextPostTime.getTime() / 1000);
         const opLabel = event ? ` for **${event.title}**` : "";
+        const leadHours = config.operations.scheduledMainOpPostLeadHours;
 
         await interaction.editReply(
-            `Next scheduled main op signup post${opLabel}: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)}) — **00:00 UTC** on the op’s calendar day (or the day before if the op starts within 19h of that midnight).`,
+            `Next scheduled main op signup post${opLabel}: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)})\n` +
+                `Posts at **00:00 UTC** on the op’s calendar day (or the day before if the op starts within **${leadHours}** hours of that midnight).`,
         );
     } catch (err) {
         Logger.logError("CheckNextMainPost", err);
