@@ -283,15 +283,29 @@ export async function getUpcomingFunOpEvent(): Promise<OpEventSnapshot | null> {
     return event;
 }
 
-/** 00:00 UTC on the calendar day of the event's `startUtc`. */
-function getUtcMidnightOnEventDay(startUtc: Date): Date {
-    return new Date(
-        Date.UTC(startUtc.getUTCFullYear(), startUtc.getUTCMonth(), startUtc.getUTCDate()),
-    );
+/** Minimum lead time before `startUtc` when the scheduled signup post goes out. */
+const MAINOP_SCHEDULE_LEAD_MS = 19 * 60 * 60 * 1000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 00:00 UTC on the UTC calendar day containing `instant`. */
+function getUtcMidnightContaining(instant: Date): Date {
+    return new Date(Date.UTC(instant.getUTCFullYear(), instant.getUTCMonth(), instant.getUTCDate()));
 }
 
+/**
+ * Scheduled post: 00:00 UTC on the op's UTC calendar day when that is still ≥19h before start,
+ * otherwise 00:00 UTC on the previous UTC calendar day.
+ *
+ * e.g. Sun 7pm EST stored as Mon 00:00 UTC → post Sun 00:00 UTC (~24h lead).
+ * e.g. Mon 20:00 UTC → post Mon 00:00 UTC (20h lead), not the prior day's midnight.
+ */
 export function getMainOpScheduledPostTime(event: OpEventSnapshot, from: Date = new Date()): Date {
-    const target = getUtcMidnightOnEventDay(event.startUtc);
+    const opDayMidnight = getUtcMidnightContaining(event.startUtc);
+    const msAfterOpDayMidnight = event.startUtc.getTime() - opDayMidnight.getTime();
+    const target =
+        msAfterOpDayMidnight >= MAINOP_SCHEDULE_LEAD_MS
+            ? opDayMidnight
+            : new Date(opDayMidnight.getTime() - ONE_DAY_MS);
     return target.getTime() > from.getTime() ? target : from;
 }
 
@@ -2346,7 +2360,7 @@ export async function handleCheckNextMainPost(interaction: ChatInputCommandInter
         const opLabel = event ? ` for **${event.title}**` : "";
 
         await interaction.editReply(
-            `Next scheduled main op signup post${opLabel}: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)}) — posts at **00:00 UTC** on the day of the operation.`,
+            `Next scheduled main op signup post${opLabel}: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)}) — **00:00 UTC** on the op’s calendar day (or the day before if the op starts within 19h of that midnight).`,
         );
     } catch (err) {
         Logger.logError("CheckNextMainPost", err);
