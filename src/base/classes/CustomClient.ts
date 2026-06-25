@@ -21,6 +21,7 @@ import {
     handleMainOpUnLoaButton,
     postMainOpToChannel,
     getNextScheduledMainOpPostTime,
+    formatEasternDateTime,
     handleCheckNextMainPost,
     handleClearSignups,
     handleResetAnnouncement,
@@ -827,7 +828,9 @@ export default class CustomClient extends Client implements ICustomClient {
             }
 
             const delayMs = Math.max(1000, nextRun.getTime() - Date.now());
-            console.log(`[MainOpScheduler] Next main op post scheduled for ${nextRun.toISOString()} (${delayMs}ms).`);
+            console.log(
+                `[MainOpScheduler] Next main op post scheduled for ${nextRun.toISOString()} / ${formatEasternDateTime(nextRun)} (${delayMs}ms).`,
+            );
 
             if (this.mainOpScheduleTimeout) {
                 clearTimeout(this.mainOpScheduleTimeout);

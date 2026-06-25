@@ -284,10 +284,80 @@ export async function getUpcomingFunOpEvent(): Promise<OpEventSnapshot | null> {
 }
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+/** Calendar / community ops are scheduled in US Eastern (EST/EDT). */
+const MAINOP_SCHEDULE_TIMEZONE = "America/New_York";
 
-/** 00:00 UTC on the UTC calendar day containing `instant`. */
-function getUtcMidnightContaining(instant: Date): Date {
-    return new Date(Date.UTC(instant.getUTCFullYear(), instant.getUTCMonth(), instant.getUTCDate()));
+const easternScheduleFormatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: MAINOP_SCHEDULE_TIMEZONE,
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+    hour12: false,
+});
+
+function readEasternScheduleParts(instant: Date): {
+    year: number;
+    month: number;
+    day: number;
+    hour: number;
+    minute: number;
+    second: number;
+} {
+    const parts = easternScheduleFormatter.formatToParts(instant);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+    let hour = Number(get("hour"));
+    if (hour === 24) hour = 0;
+    return {
+        year: Number(get("year")),
+        month: Number(get("month")),
+        day: Number(get("day")),
+        hour,
+        minute: Number(get("minute")),
+        second: Number(get("second")),
+    };
+}
+
+/** 00:00 US Eastern on the given Eastern calendar date, as a UTC instant. */
+function getEasternMidnightUtc(year: number, month: number, day: number): Date | null {
+    const rough = Date.UTC(year, month - 1, day, 5, 0, 0);
+    for (let offsetMin = -180; offsetMin <= 180; offsetMin++) {
+        const probe = new Date(rough + offsetMin * 60 * 1000);
+        const p = readEasternScheduleParts(probe);
+        if (p.year === year && p.month === month && p.day === day && p.hour === 0 && p.minute === 0) {
+            return probe;
+        }
+    }
+    return null;
+}
+
+/** 00:00 US Eastern on the Eastern calendar day containing `instant`. */
+function getEasternMidnightContaining(instant: Date): Date {
+    const { year, month, day } = readEasternScheduleParts(instant);
+    return getEasternMidnightUtc(year, month, day) ?? instant;
+}
+
+/** 00:00 US Eastern on the Eastern calendar day immediately before `easternMidnight`. */
+function getPreviousEasternMidnight(easternMidnight: Date): Date {
+    const probe = new Date(easternMidnight.getTime() - 1);
+    const { year, month, day } = readEasternScheduleParts(probe);
+    return getEasternMidnightUtc(year, month, day) ?? new Date(easternMidnight.getTime() - ONE_DAY_MS);
+}
+
+/** Human-readable US Eastern time for logs / admin (calendar timezone). */
+export function formatEasternDateTime(date: Date): string {
+    return new Intl.DateTimeFormat("en-US", {
+        timeZone: MAINOP_SCHEDULE_TIMEZONE,
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+    }).format(date);
 }
 
 function resolveScheduledMainOpPostLeadMs(config?: Pick<IConfig, "operations">): number {
@@ -296,8 +366,10 @@ function resolveScheduledMainOpPostLeadMs(config?: Pick<IConfig, "operations">):
 }
 
 /**
- * Scheduled post: 00:00 UTC on the op's UTC calendar day when that is still ≥ lead before start,
- * otherwise 00:00 UTC on the previous UTC calendar day.
+ * Scheduled post: 00:00 US Eastern on the op's Eastern calendar day when that is still ≥ lead before start,
+ * otherwise 00:00 US Eastern on the previous Eastern calendar day.
+ *
+ * e.g. Sat 7pm EST → post Sat 00:00 EST (exactly 19h lead with default lead hours).
  */
 export function getMainOpScheduledPostTime(
     event: OpEventSnapshot,
@@ -305,12 +377,12 @@ export function getMainOpScheduledPostTime(
     config?: Pick<IConfig, "operations">,
 ): Date {
     const leadMs = resolveScheduledMainOpPostLeadMs(config);
-    const opDayMidnight = getUtcMidnightContaining(event.startUtc);
+    const opDayMidnight = getEasternMidnightContaining(event.startUtc);
     const msAfterOpDayMidnight = event.startUtc.getTime() - opDayMidnight.getTime();
     const target =
         msAfterOpDayMidnight >= leadMs
             ? opDayMidnight
-            : new Date(opDayMidnight.getTime() - ONE_DAY_MS);
+            : getPreviousEasternMidnight(opDayMidnight);
     return target.getTime() > from.getTime() ? target : from;
 }
 
@@ -524,7 +596,11 @@ async function syncLoaBoardMessage(
 }
 
 function buildTimeFieldFromEvent(event: OpEventSnapshot): string {
-    return `${buildDiscordTimestamp(event.startUtc)} - ${buildDiscordTimestamp(event.endUtc)}\n🕒 ${buildDiscordRelativeTimestamp(event.startUtc)}`;
+    return (
+        `${buildDiscordTimestamp(event.startUtc)} - ${buildDiscordTimestamp(event.endUtc)}\n` +
+        `🕒 ${buildDiscordRelativeTimestamp(event.startUtc)}\n` +
+        `Eastern: ${formatEasternDateTime(event.startUtc)} – ${formatEasternDateTime(event.endUtc)}`
+    );
 }
 
 function postContextFromMainEvent(event: OpEventSnapshot): SignupPostContext {
@@ -2371,10 +2447,24 @@ export async function handleCheckNextMainPost(
         const opLabel = event ? ` for **${event.title}**` : "";
         const leadHours = config.operations.scheduledMainOpPostLeadHours;
 
-        await interaction.editReply(
-            `Next scheduled main op signup post${opLabel}: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)})\n` +
-                `Posts at **00:00 UTC** on the op’s calendar day (or the day before if the op starts within **${leadHours}** hours of that midnight).`,
-        );
+        const lines = [
+            `Next scheduled main op signup post${opLabel}:`,
+            `• Your time: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)})`,
+            `• Eastern: **${formatEasternDateTime(nextPostTime)}**`,
+            `Posts at **00:00 US Eastern** on the op’s calendar day (or the day before if the op starts within **${leadHours}** hours of that midnight).`,
+        ];
+
+        if (event) {
+            const opTs = Math.floor(event.startUtc.getTime() / 1000);
+            lines.push(
+                "",
+                `Op starts:`,
+                `• Your time: <t:${opTs}:F> (${buildDiscordRelativeTimestamp(event.startUtc)})`,
+                `• Eastern: **${formatEasternDateTime(event.startUtc)}**`,
+            );
+        }
+
+        await interaction.editReply(lines.join("\n"));
     } catch (err) {
         Logger.logError("CheckNextMainPost", err);
         await interaction.editReply("Failed to calculate the next main op post time.");

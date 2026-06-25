@@ -409,7 +409,7 @@
               <label for="scheduledMainOpPostLeadHours">Scheduled main op post lead (hours)</label>
               <input type="number" id="scheduledMainOpPostLeadHours" min="1" max="168" step="1" style="max-width:8rem;" />
               <p class="hint" style="margin-bottom:0">
-                Minimum hours before <code>startUtc</code>. Post goes out at <strong>00:00 UTC</strong> on the op’s UTC day when that meets this lead, otherwise the prior UTC day (default <strong>19</strong> → Sun 7pm EST ops post Sun 00:00 UTC).
+                Minimum hours before <code>startUtc</code>. Post goes out at <strong>00:00 US Eastern (EST/EDT)</strong> on the op’s Eastern calendar day when that meets this lead, otherwise the prior Eastern day (default <strong>19</strong> → Sat 7pm EST op posts Sat 00:00 EST).
               </p>
             </div>
           </div>
