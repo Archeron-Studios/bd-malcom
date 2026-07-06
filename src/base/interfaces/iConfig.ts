@@ -61,6 +61,40 @@ export const DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS: ISignupAnnouncementPingR
 /** Default minimum hours before `startUtc` when a scheduled main op signup post goes out. */
 export const DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS = 19;
 
+export type HoneypotAction = "kick" | "ban";
+
+/** Anti-spam honeypot trap channel settings (inspired by https://github.com/RiskyMH/honeypot). */
+export interface IHoneypotSettings {
+    /** Discord channel IDs that act as honeypot traps. */
+    channelIds: string[];
+    /**
+     * `kick` = softban (ban then unban) so Discord deletes recent messages.
+     * `ban` = permanent ban.
+     */
+    action: HoneypotAction;
+    /** Log channel override; empty uses `channels.logs`. */
+    logChannelId: string;
+    /** Role IDs that may post in honeypot channels without being moderated. */
+    exemptRoleIds: string[];
+    /** Seconds of message history to purge when banning (Discord max 604800). */
+    deleteMessageSeconds: number;
+    dmUser: boolean;
+    postWarningMessage: boolean;
+    warningMessage: string;
+}
+
+export const DEFAULT_HONEYPOT_SETTINGS: IHoneypotSettings = {
+    channelIds: [],
+    action: "kick",
+    logChannelId: "",
+    exemptRoleIds: [],
+    deleteMessageSeconds: 3600,
+    dmUser: true,
+    postWarningMessage: true,
+    warningMessage:
+        "🍯 **Honeypot channel** — do not post here. Anyone who messages in this channel will be removed from the server.",
+};
+
 /** Persisted in `data/botSettings.json` — safe to edit via admin UI (no Discord token). */
 export interface IBotSettings {
     /**
@@ -92,7 +126,9 @@ export interface IBotSettings {
         roleSyncEnabled: boolean;
         autoRoleSyncEnabled: boolean;
         scheduledMainOpPostsEnabled: boolean;
+        honeypotEnabled: boolean;
     };
+    honeypot: IHoneypotSettings;
     nicknameSync: INicknameSyncSettings;
     operations: {
         defaultOpImageUrl: string;
@@ -137,7 +173,9 @@ export interface IConfig {
         roleSyncEnabled: boolean;
         autoRoleSyncEnabled: boolean;
         scheduledMainOpPostsEnabled: boolean;
+        honeypotEnabled: boolean;
     };
+    honeypot: IHoneypotSettings;
     nicknameSync: INicknameSyncSettings;
     operations: {
         defaultOpImageUrl: string;

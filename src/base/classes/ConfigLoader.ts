@@ -1,8 +1,9 @@
 import { config } from 'dotenv';
-import type { IConfig, IRoleMappings, IBotSettings, INicknameSyncSettings } from '../interfaces/iConfig.js';
+import type { IConfig, IRoleMappings, IBotSettings, INicknameSyncSettings, IHoneypotSettings } from '../interfaces/iConfig.js';
 import {
     DEFAULT_NICKNAME_SYNC_SETTINGS,
     DEFAULT_OP_IMAGE_URL,
+    DEFAULT_HONEYPOT_SETTINGS,
     DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS,
     DEFAULT_SIGNUP_ANNOUNCEMENT_PING_ROLE_IDS,
 } from '../interfaces/iConfig.js';
@@ -57,7 +58,9 @@ function defaultBotSettingsFromEnv(): IBotSettings {
             roleSyncEnabled: true,
             autoRoleSyncEnabled: true,
             scheduledMainOpPostsEnabled: true,
+            honeypotEnabled: false,
         },
+        honeypot: { ...DEFAULT_HONEYPOT_SETTINGS },
         nicknameSync: { ...DEFAULT_NICKNAME_SYNC_SETTINGS },
         operations: {
             defaultOpImageUrl: process.env.DEFAULT_OP_IMAGE_URL?.trim() || DEFAULT_OP_IMAGE_URL,
@@ -230,6 +233,42 @@ function parseOperations(raw: unknown): IBotSettings['operations'] {
     };
 }
 
+function clampDeleteMessageSeconds(seconds: number): number {
+    if (!Number.isFinite(seconds)) return DEFAULT_HONEYPOT_SETTINGS.deleteMessageSeconds;
+    return Math.min(604_800, Math.max(0, Math.floor(seconds)));
+}
+
+function parseHoneypotAction(raw: unknown): IHoneypotSettings['action'] {
+    if (raw === 'ban') return 'ban';
+    return 'kick';
+}
+
+function parseHoneypot(raw: unknown): IBotSettings['honeypot'] {
+    if (!isRecord(raw)) {
+        return { ...DEFAULT_HONEYPOT_SETTINGS, channelIds: [], exemptRoleIds: [] };
+    }
+    const warningRaw = raw.warningMessage;
+    const warningMessage =
+        typeof warningRaw === 'string' && warningRaw.trim().length > 0
+            ? warningRaw.trim()
+            : DEFAULT_HONEYPOT_SETTINGS.warningMessage;
+    const deleteRaw = raw.deleteMessageSeconds;
+    const deleteMessageSeconds =
+        typeof deleteRaw === 'number'
+            ? clampDeleteMessageSeconds(deleteRaw)
+            : DEFAULT_HONEYPOT_SETTINGS.deleteMessageSeconds;
+    return {
+        channelIds: parseRoleIdList(raw.channelIds),
+        action: parseHoneypotAction(raw.action),
+        logChannelId: typeof raw.logChannelId === 'string' ? raw.logChannelId.trim() : '',
+        exemptRoleIds: parseRoleIdList(raw.exemptRoleIds),
+        deleteMessageSeconds,
+        dmUser: raw.dmUser !== false,
+        postWarningMessage: raw.postWarningMessage !== false,
+        warningMessage,
+    };
+}
+
 function parseBotSettingsJson(raw: unknown): IBotSettings {
     if (!isRecord(raw)) {
         throw new Error('botSettings.json must be a JSON object');
@@ -297,7 +336,9 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
             roleSyncEnabled: featureFlag('roleSyncEnabled', true),
             autoRoleSyncEnabled: featureFlag('autoRoleSyncEnabled', true),
             scheduledMainOpPostsEnabled: featureFlag('scheduledMainOpPostsEnabled', true),
+            honeypotEnabled: featureFlag('honeypotEnabled', false),
         },
+        honeypot: parseHoneypot(raw.honeypot),
         nicknameSync: parseNicknameSync(raw.nicknameSync),
         operations: parseOperations(raw.operations),
     };
@@ -380,6 +421,17 @@ export class ConfigLoader {
                 roleSyncEnabled: bot.features.roleSyncEnabled,
                 autoRoleSyncEnabled: bot.features.autoRoleSyncEnabled,
                 scheduledMainOpPostsEnabled: bot.features.scheduledMainOpPostsEnabled,
+                honeypotEnabled: bot.features.honeypotEnabled,
+            },
+            honeypot: {
+                channelIds: [...bot.honeypot.channelIds],
+                action: bot.honeypot.action,
+                logChannelId: bot.honeypot.logChannelId,
+                exemptRoleIds: [...bot.honeypot.exemptRoleIds],
+                deleteMessageSeconds: bot.honeypot.deleteMessageSeconds,
+                dmUser: bot.honeypot.dmUser,
+                postWarningMessage: bot.honeypot.postWarningMessage,
+                warningMessage: bot.honeypot.warningMessage,
             },
             nicknameSync: {
                 nicknameTemplate: bot.nicknameSync.nicknameTemplate,

@@ -11,6 +11,7 @@ import { handleForceMemberSync } from "../commands/handlers/forceSyncCommand.js"
 import { handleNameCheck } from "../commands/handlers/nameCheckCommand.js";
 import { postMemberSyncReport } from "../lib/memberSyncDiscordReport.js";
 import { handleMemberLeave } from "../commands/handlers/memberLeaveHandler.js";
+import { handleHoneypotCommand, handleHoneypotMessage } from "../commands/handlers/honeypotHandler.js";
 import {
     handleMainOp,
     handleFunOp,
@@ -303,6 +304,9 @@ export default class CustomClient extends Client implements ICustomClient {
                     }
                     await handleResetAnnouncement(interaction, this.mainOpSignupStore, this.config);
                     break;
+                case "honeypot":
+                    await handleHoneypotCommand(interaction, this.config, () => this.reloadRuntimeConfig());
+                    break;
             }
         });
 
@@ -341,6 +345,10 @@ export default class CustomClient extends Client implements ICustomClient {
 
         this.on("messageDelete", async (message) => {
             await this.logMessageDelete(message);
+        });
+
+        this.on("messageCreate", async (message) => {
+            await handleHoneypotMessage(message, this.config);
         });
 
         this.on("guildMemberUpdate", async (oldMember, newMember) => {

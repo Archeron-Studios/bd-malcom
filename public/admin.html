@@ -443,6 +443,45 @@
             <label class="chk"><input type="checkbox" id="feature_scheduledMainOpPostsEnabled" /> Enable scheduled main op posts</label>
             <label class="chk"><input type="checkbox" id="feature_roleSyncEnabled" /> Enable role sync system (`/forcesync`, `/forcerolesync`, `/forcenamesync`, `/namecheck`, + auto sync)</label>
             <label class="chk"><input type="checkbox" id="feature_autoRoleSyncEnabled" /> Enable automatic role sync timer</label>
+            <label class="chk"><input type="checkbox" id="feature_honeypotEnabled" /> Enable honeypot anti-spam trap channels</label>
+          </div>
+        </div>
+      </details>
+
+      <details class="adv" open>
+        <summary>Honeypot (anti-spam trap channels)</summary>
+        <div class="inner">
+          <p class="hint" style="margin-top:0">
+            Inspired by <a href="https://github.com/RiskyMH/honeypot" target="_blank" rel="noopener">RiskyMH/honeypot</a>.
+            Anyone who posts in a configured trap channel is removed automatically. Use <code>/honeypot setup</code> in Discord to create a channel, or list channel IDs here.
+            The bot needs <strong>Ban Members</strong> and its role must be above member roles.
+          </p>
+          <div class="row cols-2">
+            <div>
+              <label for="honeypot_channelIds">Honeypot channel IDs (one per line)</label>
+              <textarea id="honeypot_channelIds" rows="3" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace;font-size:0.85rem;"></textarea>
+            </div>
+            <div>
+              <label for="honeypot_action">Action when triggered</label>
+              <select id="honeypot_action">
+                <option value="kick">Kick (softban — deletes recent messages)</option>
+                <option value="ban">Ban (permanent)</option>
+              </select>
+              <label for="honeypot_logChannelId" style="margin-top:0.75rem;display:block;">Log channel ID (optional — defaults to logs channel)</label>
+              <input type="text" id="honeypot_logChannelId" spellcheck="false" style="width:100%;" />
+              <label for="honeypot_exemptRoleIds" style="margin-top:0.75rem;display:block;">Exempt role IDs (one per line)</label>
+              <textarea id="honeypot_exemptRoleIds" rows="3" spellcheck="false" style="width:100%;font-family:ui-monospace,monospace;font-size:0.85rem;"></textarea>
+            </div>
+          </div>
+          <div class="row cols-2" style="margin-top:0.75rem;">
+            <label class="chk"><input type="checkbox" id="honeypot_dmUser" /> DM user when triggered</label>
+            <label class="chk"><input type="checkbox" id="honeypot_postWarningMessage" /> Post warning message when creating channel via /honeypot setup</label>
+          </div>
+          <div class="row" style="margin-top:0.75rem;">
+            <div style="flex:1;min-width:min(100%,24rem);">
+              <label for="honeypot_warningMessage">Warning message (posted in new honeypot channels)</label>
+              <textarea id="honeypot_warningMessage" rows="3" spellcheck="false" style="width:100%;"></textarea>
+            </div>
           </div>
         </div>
       </details>
@@ -920,6 +959,27 @@
       $('feature_scheduledMainOpPostsEnabled').checked = features.scheduledMainOpPostsEnabled !== false;
       $('feature_roleSyncEnabled').checked = features.roleSyncEnabled !== false;
       $('feature_autoRoleSyncEnabled').checked = features.autoRoleSyncEnabled !== false;
+      $('feature_honeypotEnabled').checked = features.honeypotEnabled === true;
+      const hp = data.honeypot || {};
+      const hpChannels = $('honeypot_channelIds');
+      if (hpChannels) hpChannels.value = (hp.channelIds || []).join('\n');
+      const hpAction = $('honeypot_action');
+      if (hpAction) hpAction.value = hp.action === 'ban' ? 'ban' : 'kick';
+      const hpLog = $('honeypot_logChannelId');
+      if (hpLog) hpLog.value = hp.logChannelId || '';
+      const hpExempt = $('honeypot_exemptRoleIds');
+      if (hpExempt) hpExempt.value = (hp.exemptRoleIds || []).join('\n');
+      const hpDm = $('honeypot_dmUser');
+      if (hpDm) hpDm.checked = hp.dmUser !== false;
+      const hpWarn = $('honeypot_postWarningMessage');
+      if (hpWarn) hpWarn.checked = hp.postWarningMessage !== false;
+      const hpWarnMsg = $('honeypot_warningMessage');
+      if (hpWarnMsg) {
+        hpWarnMsg.value =
+          typeof hp.warningMessage === 'string' && hp.warningMessage.trim()
+            ? hp.warningMessage
+            : '🍯 **Honeypot channel** — do not post here. Anyone who messages in this channel will be removed from the server.';
+      }
       const ns = data.nicknameSync || {};
       const nt = $('nicknameTemplate');
       if (nt) {
@@ -1008,6 +1068,20 @@
           roleSyncEnabled: $('feature_roleSyncEnabled').checked,
           autoRoleSyncEnabled: $('feature_autoRoleSyncEnabled').checked,
           scheduledMainOpPostsEnabled: $('feature_scheduledMainOpPostsEnabled').checked,
+          honeypotEnabled: $('feature_honeypotEnabled').checked,
+        },
+        honeypot: {
+          channelIds: parseIdList($('honeypot_channelIds') ? $('honeypot_channelIds').value : ''),
+          action: $('honeypot_action') && $('honeypot_action').value === 'ban' ? 'ban' : 'kick',
+          logChannelId: $('honeypot_logChannelId') ? $('honeypot_logChannelId').value.trim() : '',
+          exemptRoleIds: parseIdList($('honeypot_exemptRoleIds') ? $('honeypot_exemptRoleIds').value : ''),
+          deleteMessageSeconds: 3600,
+          dmUser: $('honeypot_dmUser') ? $('honeypot_dmUser').checked : true,
+          postWarningMessage: $('honeypot_postWarningMessage') ? $('honeypot_postWarningMessage').checked : true,
+          warningMessage:
+            $('honeypot_warningMessage') && $('honeypot_warningMessage').value.trim()
+              ? $('honeypot_warningMessage').value.trim()
+              : '🍯 **Honeypot channel** — do not post here. Anyone who messages in this channel will be removed from the server.',
         },
         nicknameSync: {
           nicknameTemplate,

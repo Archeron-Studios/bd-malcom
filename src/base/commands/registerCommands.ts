@@ -35,6 +35,47 @@ function buildCommands(config: IConfig): JsonCommand[] {
                     .setDescription("The .pbo file to upload")
                     .setRequired(true)
             ),
+        new SlashCommandBuilder()
+            .setName("honeypot")
+            .setDescription("Configure anti-spam honeypot trap channels")
+            .addSubcommand((sub) =>
+                sub.setName("setup").setDescription("Create a honeypot channel and enable protection")
+                    .addStringOption((opt) =>
+                        opt.setName("name").setDescription("Channel name (default: honeypot)"),
+                    ),
+            )
+            .addSubcommand((sub) =>
+                sub.setName("status").setDescription("Show current honeypot configuration"),
+            )
+            .addSubcommand((sub) =>
+                sub.setName("enable").setDescription("Enable honeypot protection"),
+            )
+            .addSubcommand((sub) =>
+                sub.setName("disable").setDescription("Disable honeypot protection"),
+            )
+            .addSubcommand((sub) =>
+                sub
+                    .setName("action")
+                    .setDescription("Set what happens when someone posts in a honeypot channel")
+                    .addStringOption((opt) =>
+                        opt
+                            .setName("type")
+                            .setDescription("kick = softban (default), ban = permanent ban")
+                            .setRequired(true)
+                            .addChoices(
+                                { name: "Kick (softban)", value: "kick" },
+                                { name: "Ban", value: "ban" },
+                            ),
+                    ),
+            )
+            .addSubcommand((sub) =>
+                sub
+                    .setName("add-channel")
+                    .setDescription("Mark an existing channel as a honeypot trap")
+                    .addChannelOption((opt) =>
+                        opt.setName("channel").setDescription("Text channel to use as honeypot").setRequired(true),
+                    ),
+            ),
     ];
 
     if (!config.features.operationCommandsEnabled) {

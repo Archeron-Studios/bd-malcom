@@ -22,7 +22,18 @@
     "operationCommandsEnabled": true,
     "roleSyncEnabled": true,
     "autoRoleSyncEnabled": true,
-    "scheduledMainOpPostsEnabled": true
+    "scheduledMainOpPostsEnabled": true,
+    "honeypotEnabled": false
+  },
+  "honeypot": {
+    "channelIds": [],
+    "action": "kick",
+    "logChannelId": "",
+    "exemptRoleIds": [],
+    "deleteMessageSeconds": 3600,
+    "dmUser": true,
+    "postWarningMessage": true,
+    "warningMessage": "🍯 **Honeypot channel** — do not post here. Anyone who messages in this channel will be removed from the server."
   },
   "nicknameSync": {
     "nicknameTemplate": "{rankAbbr}. {playerName}",
