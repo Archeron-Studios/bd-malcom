@@ -16,7 +16,9 @@ import {
     TextChannel,
     TextInputBuilder,
     TextInputStyle,
+    DiscordAPIError,
 } from "discord.js";
+import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -80,13 +82,19 @@ const MAINOP_LOA_MODAL_PREFIX = "mainop_loa_modal:";
 const SIGNUP_FALLBACK_DURATION_MS = 12 * 60 * 60 * 1000;
 const ZEUS_CUSTOM_EMOJI_NAME = "zeus";
 /** Node setTimeout max delay (~24.8 days). Longer locks are re-armed in chunks. */
-const MAX_SET_TIMEOUT_MS = 2_147_483_647;
+export const MAX_SET_TIMEOUT_MS = 2_147_483_647;
+/** Placeholder written to `discordSignupMessageId` while a post is in flight. */
+const SIGNUP_POST_CLAIM_SENTINEL = "__posting__";
+/** Placeholder written to `discordLoaBoardMessageId` while a board post is in flight. */
+const LOA_BOARD_CLAIM_SENTINEL = "__posting__";
 
 const mainOpSignupExpiryStore: SignupExpiryStore = new Map<string, number>();
 const mainOpSignupTimeoutStore: Map<string, NodeJS.Timeout> = new Map<string, NodeJS.Timeout>();
 const signupPostContextStore: PostContextStore = new Map<string, SignupPostContext>();
 /** Serializes Discord edits per announcement message to avoid concurrent refresh races. */
 const announcementEditQueues = new Map<string, Promise<unknown>>();
+/** Serializes LOA board sync per op event. */
+const loaBoardSyncQueues = new Map<string, Promise<unknown>>();
 /** opEventId → Discord message id (dedupe option A). */
 const opEventPostedMessageStore: Map<string, string> = new Map<string, string>();
 
@@ -366,25 +374,66 @@ function resolveScheduledMainOpPostLeadMs(config?: Pick<IConfig, "operations">):
     return hours * 60 * 60 * 1000;
 }
 
+function isSameEasternCalendarDay(a: Date, b: Date): boolean {
+    const pa = readEasternScheduleParts(a);
+    const pb = readEasternScheduleParts(b);
+    return pa.year === pb.year && pa.month === pb.month && pa.day === pb.day;
+}
+
 /**
- * Scheduled post: 00:00 US Eastern on the op's Eastern calendar day when that is still ≥ lead before start,
- * otherwise 00:00 US Eastern on the previous Eastern calendar day.
+ * Fixed 00:00 US Eastern post instant for this op (not adjusted for "now").
  *
- * e.g. Sat 7pm EST → post Sat 00:00 EST (exactly 19h lead with default lead hours).
+ * Uses the op's Eastern calendar day when that midnight is still ≥ lead before start,
+ * otherwise the previous Eastern calendar day.
  */
-export function getMainOpScheduledPostTime(
+export function getMainOpScheduledPostTarget(
     event: OpEventSnapshot,
-    from: Date = new Date(),
     config?: Pick<IConfig, "operations">,
 ): Date {
     const leadMs = resolveScheduledMainOpPostLeadMs(config);
     const opDayMidnight = getEasternMidnightContaining(event.startUtc);
     const msAfterOpDayMidnight = event.startUtc.getTime() - opDayMidnight.getTime();
-    const target =
-        msAfterOpDayMidnight >= leadMs
-            ? opDayMidnight
-            : getPreviousEasternMidnight(opDayMidnight);
-    return target.getTime() > from.getTime() ? target : from;
+    return msAfterOpDayMidnight >= leadMs
+        ? opDayMidnight
+        : getPreviousEasternMidnight(opDayMidnight);
+}
+
+/**
+ * Next scheduler run for this op's signup post, or null when the post window has passed.
+ *
+ * Catch-up is allowed only on the exact Eastern calendar date of {@link getMainOpScheduledPostTarget},
+ * not on later days (including other weeks that share the same weekday).
+ */
+export function getMainOpScheduledPostTime(
+    event: OpEventSnapshot,
+    from: Date = new Date(),
+    config?: Pick<IConfig, "operations">,
+): Date | null {
+    const target = getMainOpScheduledPostTarget(event, config);
+    if (target.getTime() > from.getTime()) {
+        return target;
+    }
+    if (
+        isSameEasternCalendarDay(from, target) &&
+        from.getTime() < event.startUtc.getTime()
+    ) {
+        return from;
+    }
+    return null;
+}
+
+/** True when a scheduled autopost should run for this op at `now`. */
+export function shouldRunScheduledMainOpPostNow(
+    event: OpEventSnapshot,
+    now: Date = new Date(),
+    config?: Pick<IConfig, "operations">,
+): boolean {
+    const target = getMainOpScheduledPostTarget(event, config);
+    return (
+        isSameEasternCalendarDay(now, target) &&
+        now.getTime() >= target.getTime() &&
+        now.getTime() < event.startUtc.getTime()
+    );
 }
 
 /** @deprecated Use {@link getMainOpScheduledPostTime} with calendar event. */
@@ -398,7 +447,12 @@ export async function getNextScheduledMainOpPostTime(
 ): Promise<Date | null> {
     const event = await getUpcomingMainOpEvent();
     if (!event) return null;
-    return getMainOpScheduledPostTime(event, from, config);
+
+    const postTime = getMainOpScheduledPostTime(event, from, config);
+    if (postTime) return postTime;
+
+    // Post window for this op has passed — recheck after it starts for the next calendar event.
+    return event.startUtc.getTime() > from.getTime() ? event.startUtc : null;
 }
 
 function formatGuildEmojiLabel(
@@ -451,6 +505,112 @@ function runAnnouncementMessageEdit<T>(messageId: string, task: () => Promise<T>
             announcementEditQueues.delete(messageId);
         }
     }) as Promise<T>;
+}
+
+function runLoaBoardSync<T>(opEventId: string, task: () => Promise<T>): Promise<T> {
+    const prev = loaBoardSyncQueues.get(opEventId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(task);
+    loaBoardSyncQueues.set(opEventId, next);
+    return next.finally(() => {
+        if (loaBoardSyncQueues.get(opEventId) === next) {
+            loaBoardSyncQueues.delete(opEventId);
+        }
+    }) as Promise<T>;
+}
+
+function isPostingSentinel(messageId: string | null | undefined): boolean {
+    return messageId === SIGNUP_POST_CLAIM_SENTINEL || messageId === LOA_BOARD_CLAIM_SENTINEL;
+}
+
+function isUnknownDiscordMessageError(err: unknown): boolean {
+    return err instanceof DiscordAPIError && err.code === 10008;
+}
+
+function sleepMs(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function replyButtonEphemeral(
+    interaction: ButtonInteraction,
+    content: string,
+    components?: ActionRowBuilder<ButtonBuilder>[],
+): Promise<void> {
+    if (interaction.deferred || interaction.replied) {
+        await interaction
+            .editReply({
+                content,
+                components: components ?? [],
+            })
+            .catch(() => undefined);
+    } else {
+        await interaction
+            .reply({
+                content,
+                components: components ?? [],
+                flags: MessageFlags.Ephemeral,
+            })
+            .catch(() => undefined);
+    }
+}
+
+type SignupPostClaimResult = "claimed" | "already_posted" | "in_progress";
+
+async function tryClaimSignupPost(opEventId: string): Promise<SignupPostClaimResult> {
+    const claimed = await prisma.bd_op_event.updateMany({
+        where: { id: opEventId, discordSignupMessageId: null },
+        data: { discordSignupMessageId: SIGNUP_POST_CLAIM_SENTINEL },
+    });
+    if (claimed.count > 0) return "claimed";
+
+    const event = await prisma.bd_op_event.findUnique({
+        where: { id: opEventId },
+        select: { discordSignupMessageId: true },
+    });
+    const stored = event?.discordSignupMessageId?.trim();
+    if (!stored || isPostingSentinel(stored)) return "in_progress";
+    return "already_posted";
+}
+
+async function releaseSignupPostClaim(opEventId: string): Promise<void> {
+    await prisma.bd_op_event
+        .updateMany({
+            where: { id: opEventId, discordSignupMessageId: SIGNUP_POST_CLAIM_SENTINEL },
+            data: { discordSignupMessageId: null },
+        })
+        .catch(() => undefined);
+}
+
+/** Steal a stuck `__posting__` claim (crash mid-post) so a later attempt can proceed. */
+async function reclaimStaleSignupPostClaim(opEventId: string): Promise<boolean> {
+    await releaseSignupPostClaim(opEventId);
+    const claimed = await tryClaimSignupPost(opEventId);
+    return claimed === "claimed";
+}
+
+async function waitForExistingSignupPost(
+    channel: TextChannel,
+    opEventId: string,
+    maxAttempts = 10,
+): Promise<string | null> {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const existingUrl = await findExistingPostForEvent(channel, opEventId);
+        if (existingUrl) return existingUrl;
+
+        const event = await prisma.bd_op_event.findUnique({
+            where: { id: opEventId },
+            select: { discordSignupMessageId: true },
+        });
+        const stored = event?.discordSignupMessageId?.trim();
+        // Real ID appeared but fetch failed — keep waiting; sentinel means still in flight.
+        if (stored && !isPostingSentinel(stored)) {
+            const url = await findExistingPostForEvent(channel, opEventId);
+            if (url) return url;
+        }
+        if (!stored) return null;
+
+        await sleepMs(300);
+    }
+    return null;
 }
 
 function loaOperationLabel(opType: OpType): string {
@@ -568,31 +728,90 @@ async function syncLoaBoardMessage(
     guild: Guild,
     roleMappings: IRoleMappings,
 ): Promise<void> {
-    const embed = await buildLoaBoardEmbed(calendarEvent, opEventId, guild, roleMappings);
+    await runLoaBoardSync(opEventId, async () => {
+        const embed = await buildLoaBoardEmbed(calendarEvent, opEventId, guild, roleMappings);
 
-    const event = await prisma.bd_op_event.findUnique({
-        where: { id: opEventId },
-        select: { discordLoaBoardMessageId: true },
-    });
+        const event = await prisma.bd_op_event.findUnique({
+            where: { id: opEventId },
+            select: { discordLoaBoardMessageId: true },
+        });
 
-    const boardMessageId = event?.discordLoaBoardMessageId?.trim();
-    if (boardMessageId) {
-        try {
-            const message = await loaChannel.messages.fetch(boardMessageId);
-            await message.edit({ embeds: [embed] });
-            return;
-        } catch {
-            Logger.logEvent("MainOpLoa", "LOA board message missing; posting a new board", {
-                opEventId,
-                boardMessageId,
-            });
+        const boardMessageId = event?.discordLoaBoardMessageId?.trim();
+        if (boardMessageId && !isPostingSentinel(boardMessageId)) {
+            try {
+                const message = await loaChannel.messages.fetch(boardMessageId);
+                await message.edit({ embeds: [embed] });
+                return;
+            } catch (err) {
+                if (!isUnknownDiscordMessageError(err)) throw err;
+                Logger.logEvent("MainOpLoa", "LOA board message missing; posting a new board", {
+                    opEventId,
+                    boardMessageId,
+                });
+            }
         }
-    }
 
-    const message = await loaChannel.send({ embeds: [embed] });
-    await prisma.bd_op_event.update({
-        where: { id: opEventId },
-        data: { discordLoaBoardMessageId: message.id },
+        // Stuck sentinel (crash mid-post): clear and reclaim so board sync can continue.
+        if (boardMessageId === LOA_BOARD_CLAIM_SENTINEL) {
+            await prisma.bd_op_event
+                .updateMany({
+                    where: { id: opEventId, discordLoaBoardMessageId: LOA_BOARD_CLAIM_SENTINEL },
+                    data: { discordLoaBoardMessageId: null },
+                })
+                .catch(() => undefined);
+            Logger.logEvent("MainOpLoa", "Cleared stuck LOA board posting claim", { opEventId });
+        }
+
+        const claimWhere =
+            boardMessageId && !isPostingSentinel(boardMessageId)
+                ? {
+                      id: opEventId,
+                      OR: [
+                          { discordLoaBoardMessageId: null },
+                          { discordLoaBoardMessageId: boardMessageId },
+                      ],
+                  }
+                : { id: opEventId, discordLoaBoardMessageId: null };
+
+        const claimed = await prisma.bd_op_event.updateMany({
+            where: claimWhere,
+            data: { discordLoaBoardMessageId: LOA_BOARD_CLAIM_SENTINEL },
+        });
+        if (claimed.count === 0) {
+            const latest = await prisma.bd_op_event.findUnique({
+                where: { id: opEventId },
+                select: { discordLoaBoardMessageId: true },
+            });
+            const latestId = latest?.discordLoaBoardMessageId?.trim();
+            if (latestId && !isPostingSentinel(latestId)) {
+                try {
+                    const message = await loaChannel.messages.fetch(latestId);
+                    await message.edit({ embeds: [embed] });
+                } catch {
+                    // Another sync pass will reconcile.
+                }
+            } else if (latestId === LOA_BOARD_CLAIM_SENTINEL) {
+                // Concurrent claim in this process — queue serializes; yield to the other run.
+                return;
+            }
+            return;
+        }
+
+        try {
+            const message = await loaChannel.send({ embeds: [embed] });
+            await prisma.bd_op_event.update({
+                where: { id: opEventId },
+                data: { discordLoaBoardMessageId: message.id },
+            });
+        } catch (err) {
+            await prisma.bd_op_event
+                .updateMany({
+                    where: { id: opEventId, discordLoaBoardMessageId: LOA_BOARD_CLAIM_SENTINEL },
+                    data: { discordLoaBoardMessageId: null },
+                })
+                .catch(() => undefined);
+            throw err;
+        }
     });
 }
 
@@ -1399,7 +1618,7 @@ async function sendOpSignupMessage(
 ): Promise<Message> {
     const expiresAt =
         resolveSignupCloseAtMs(postContext, calendarEvent) ?? Date.now() + SIGNUP_FALLBACK_DURATION_MS;
-    const placeholderId = "new-message";
+    const placeholderId = `pending-${randomUUID()}`;
     mainOpSignupExpiryStore.set(placeholderId, expiresAt);
     signupPostContextStore.set(placeholderId, postContext);
 
@@ -1451,14 +1670,19 @@ async function findExistingPostForEvent(
     const candidateIds = [
         event?.discordSignupMessageId?.trim(),
         opEventPostedMessageStore.get(opEventId),
-    ].filter((id): id is string => Boolean(id));
+    ]
+        .filter((id): id is string => Boolean(id) && !isPostingSentinel(id));
 
     for (const messageId of [...new Set(candidateIds)]) {
         try {
             await channel.messages.fetch(messageId);
             opEventPostedMessageStore.set(opEventId, messageId);
             return messageUrl(channel.guildId, channel.id, messageId);
-        } catch {
+        } catch (err) {
+            if (!isUnknownDiscordMessageError(err)) {
+                Logger.logError("FindExistingPostForEvent", err);
+                continue;
+            }
             if (event?.discordSignupMessageId === messageId) {
                 await prisma.bd_op_event
                     .update({
@@ -1474,6 +1698,74 @@ async function findExistingPostForEvent(
     return null;
 }
 
+async function postCalendarOpToChannel(
+    channel: TextChannel,
+    signupStore: SignupStore,
+    postContext: SignupPostContext,
+    config: IConfig,
+    event: OpEventSnapshot,
+    logLabel: string,
+    source: "command" | "schedule",
+    requestedBy?: { id: string; tag: string },
+): Promise<PostOpResult> {
+    const existingUrl = await findExistingPostForEvent(channel, event.id);
+    if (existingUrl) {
+        return { status: "already_posted", messageUrl: existingUrl };
+    }
+
+    let claim = await tryClaimSignupPost(event.id);
+    if (claim === "already_posted") {
+        const url = await findExistingPostForEvent(channel, event.id);
+        return url
+            ? { status: "already_posted", messageUrl: url }
+            : { status: "already_posted", messageUrl: messageUrl(channel.guildId, channel.id, "unknown") };
+    }
+    if (claim === "in_progress") {
+        const url = await waitForExistingSignupPost(channel, event.id);
+        if (url) {
+            return { status: "already_posted", messageUrl: url };
+        }
+
+        // Wait timed out — likely a stale `__posting__` from a crashed process. Reclaim and post.
+        const reclaimed = await reclaimStaleSignupPostClaim(event.id);
+        if (!reclaimed) {
+            const after = await findExistingPostForEvent(channel, event.id);
+            if (after) {
+                return { status: "already_posted", messageUrl: after };
+            }
+            Logger.logEvent(logLabel, "Signup post claim still held after wait; skipping", {
+                opEventId: event.id,
+                source,
+            });
+            return {
+                status: "already_posted",
+                messageUrl: messageUrl(channel.guildId, channel.id, "pending"),
+            };
+        }
+        claim = "claimed";
+        Logger.logEvent(logLabel, "Reclaimed stale signup post claim", { opEventId: event.id, source });
+    }
+
+    try {
+        const message = await sendOpSignupMessage(channel, signupStore, postContext, config, event);
+
+        Logger.logEvent(logLabel, `Signup posted (${source})`, {
+            source,
+            requestedById: requestedBy?.id,
+            requestedByTag: requestedBy?.tag,
+            messageId: message.id,
+            channelId: channel.id,
+            opEventId: event.id,
+            closesAt: new Date(mainOpSignupExpiryStore.get(message.id) ?? Date.now()).toISOString(),
+        });
+
+        return { status: "posted", message };
+    } catch (err) {
+        await releaseSignupPostClaim(event.id);
+        throw err;
+    }
+}
+
 export async function postMainOpToChannel(
     channel: TextChannel,
     signupStore: SignupStore,
@@ -1486,25 +1778,17 @@ export async function postMainOpToChannel(
         return { status: "no_event" };
     }
 
-    const existingUrl = await findExistingPostForEvent(channel, event.id);
-    if (existingUrl) {
-        return { status: "already_posted", messageUrl: existingUrl };
-    }
-
     const postContext = postContextFromMainEvent(event);
-    const message = await sendOpSignupMessage(channel, signupStore, postContext, config, event);
-
-    Logger.logEvent("MainOp", `Main op signup posted (${source})`, {
+    return postCalendarOpToChannel(
+        channel,
+        signupStore,
+        postContext,
+        config,
+        event,
+        "MainOp",
         source,
-        requestedById: requestedBy?.id,
-        requestedByTag: requestedBy?.tag,
-        messageId: message.id,
-        channelId: channel.id,
-        opEventId: event.id,
-        closesAt: new Date(mainOpSignupExpiryStore.get(message.id) ?? Date.now()).toISOString(),
-    });
-
-    return { status: "posted", message };
+        requestedBy,
+    );
 }
 
 export async function postFunOpToChannel(
@@ -1517,21 +1801,16 @@ export async function postFunOpToChannel(
         return { status: "no_event" };
     }
 
-    const existingUrl = await findExistingPostForEvent(channel, event.id);
-    if (existingUrl) {
-        return { status: "already_posted", messageUrl: existingUrl };
-    }
-
     const postContext = postContextFromFunEvent(event);
-    const message = await sendOpSignupMessage(channel, signupStore, postContext, config, event);
-
-    Logger.logEvent("FunOp", "Fun op signup posted", {
-        messageId: message.id,
-        channelId: channel.id,
-        opEventId: event.id,
-    });
-
-    return { status: "posted", message };
+    return postCalendarOpToChannel(
+        channel,
+        signupStore,
+        postContext,
+        config,
+        event,
+        "FunOp",
+        "command",
+    );
 }
 
 export async function postGameNightToChannel(
@@ -1816,7 +2095,8 @@ export async function handleMainOpLoaButton(
     if (!interaction.message?.id) return;
 
     const messageId = interaction.message.id;
-    const postContext = await ensurePostContextForMessage(messageId);
+    const postContext =
+        signupPostContextStore.get(messageId) ?? (await ensurePostContextForMessage(messageId));
     if (!postContext?.loaEnabled || !postContext.opEventId) {
         await interaction.reply({ content: "LOA is not available for this post.", flags: MessageFlags.Ephemeral });
         return;
@@ -1828,30 +2108,6 @@ export async function handleMainOpLoaButton(
             flags: MessageFlags.Ephemeral,
         });
         return;
-    }
-
-    const dbUser = await prisma.user.findUnique({
-        where: { discordId: interaction.user.id },
-        select: { id: true },
-    });
-
-    if (dbUser) {
-        const existing = await prisma.bd_op_loa.findUnique({
-            where: {
-                opEventId_userId: {
-                    opEventId: postContext.opEventId,
-                    userId: dbUser.id,
-                },
-            },
-        });
-        if (existing) {
-            await interaction.reply({
-                content: "You already have an LOA on file for this operation.",
-                components: buildEphemeralUnLoaComponents(messageId),
-                flags: MessageFlags.Ephemeral,
-            });
-            return;
-        }
     }
 
     const modal = new ModalBuilder()
@@ -1866,7 +2122,9 @@ export async function handleMainOpLoaButton(
         .setMaxLength(1000);
 
     modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(reasonInput));
-    await interaction.showModal(modal);
+    await interaction.showModal(modal).catch((err) => {
+        Logger.logError("MainOpLoaButton", err);
+    });
 }
 
 export async function handleMainOpLoaModal(
@@ -1971,13 +2229,14 @@ export async function handleMainOpLoaModal(
         if (err && typeof err === "object" && "code" in err && (err as { code: string }).code === "P2002") {
             await interaction.editReply({
                 content: "You have already submitted LOA for this operation.",
-            });
+                components: buildEphemeralUnLoaComponents(messageId),
+            }).catch(() => undefined);
             return;
         }
         Logger.logError("MainOpLoa", err);
         await interaction.editReply({
             content: "Something went wrong while submitting LOA.",
-        });
+        }).catch(() => undefined);
     }
 }
 
@@ -1997,26 +2256,29 @@ export async function handleMainOpUnAttendButton(
         return;
     }
 
-    const postContext = await ensurePostContextForMessage(announcementMessageId);
-    if (!postContext) {
-        await interaction.reply({ content: "This signup post could not be found.", flags: MessageFlags.Ephemeral });
-        return;
-    }
-
-    const dbUser = await prisma.user.findUnique({
-        where: { discordId: interaction.user.id },
-        include: { bd_servicerecord: true },
-    });
-
-    if (!dbUser?.bd_servicerecord) {
-        await interaction.reply({
-            content: "You must have an active service record to manage signups.",
-            flags: MessageFlags.Ephemeral,
-        });
-        return;
-    }
-
     try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+        const postContext =
+            signupPostContextStore.get(announcementMessageId) ??
+            (await ensurePostContextForMessage(announcementMessageId));
+        if (!postContext) {
+            await interaction.editReply({ content: "This signup post could not be found." });
+            return;
+        }
+
+        const dbUser = await prisma.user.findUnique({
+            where: { discordId: interaction.user.id },
+            include: { bd_servicerecord: true },
+        });
+
+        if (!dbUser?.bd_servicerecord) {
+            await interaction.editReply({
+                content: "You must have an active service record to manage signups.",
+            });
+            return;
+        }
+
         const removed = await clearUserSignup(
             signupStore,
             announcementMessageId,
@@ -2024,9 +2286,8 @@ export async function handleMainOpUnAttendButton(
             postContext.opEventId,
         );
         if (!removed) {
-            await interaction.reply({
+            await interaction.editReply({
                 content: "You are not signed up for this operation.",
-                flags: MessageFlags.Ephemeral,
             });
             return;
         }
@@ -2042,16 +2303,12 @@ export async function handleMainOpUnAttendButton(
             );
         }
 
-        await interaction.reply({
+        await interaction.editReply({
             content: "You have been removed from the signup roster.",
-            flags: MessageFlags.Ephemeral,
         });
     } catch (err) {
         Logger.logError("MainOpUnAttend", err);
-        await interaction.reply({
-            content: "Something went wrong while removing your signup.",
-            flags: MessageFlags.Ephemeral,
-        });
+        await replyButtonEphemeral(interaction, "Something went wrong while removing your signup.");
     }
 }
 
@@ -2071,26 +2328,28 @@ export async function handleMainOpUnLoaButton(
         return;
     }
 
-    const postContext = await ensurePostContextForMessage(announcementMessageId);
-    if (!postContext?.loaEnabled || !postContext.opEventId) {
-        await interaction.reply({ content: "LOA is not available for this post.", flags: MessageFlags.Ephemeral });
-        return;
-    }
-
-    if (!(await memberHasBdcRole(interaction, config.permissions.bdcMemberRoleId))) {
-        await interaction.reply({
-            content: "You must be a Black Dagger Company member to manage LOA.",
-            flags: MessageFlags.Ephemeral,
-        });
-        return;
-    }
-
     try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+        const postContext =
+            signupPostContextStore.get(announcementMessageId) ??
+            (await ensurePostContextForMessage(announcementMessageId));
+        if (!postContext?.loaEnabled || !postContext.opEventId) {
+            await interaction.editReply({ content: "LOA is not available for this post." });
+            return;
+        }
+
+        if (!(await memberHasBdcRole(interaction, config.permissions.bdcMemberRoleId))) {
+            await interaction.editReply({
+                content: "You must be a Black Dagger Company member to manage LOA.",
+            });
+            return;
+        }
+
         const removed = await clearUserOpLoa(postContext.opEventId, interaction.user.id, guild, config);
         if (!removed) {
-            await interaction.reply({
+            await interaction.editReply({
                 content: "You do not have an LOA on file for this operation.",
-                flags: MessageFlags.Ephemeral,
             });
             return;
         }
@@ -2106,16 +2365,12 @@ export async function handleMainOpUnLoaButton(
             );
         }
 
-        await interaction.reply({
+        await interaction.editReply({
             content: "Your LOA has been retracted.",
-            flags: MessageFlags.Ephemeral,
         });
     } catch (err) {
         Logger.logError("MainOpUnLoa", err);
-        await interaction.reply({
-            content: "Something went wrong while retracting your LOA.",
-            flags: MessageFlags.Ephemeral,
-        });
+        await replyButtonEphemeral(interaction, "Something went wrong while retracting your LOA.");
     }
 }
 
@@ -2569,21 +2824,36 @@ export async function handleCheckNextMainPost(
 
     try {
         const nextPostTime = await getNextScheduledMainOpPostTime(new Date(), config);
-        if (!nextPostTime) {
+        const event = await getUpcomingMainOpEvent();
+        if (!event) {
             await interaction.editReply("No upcoming main or campaign operation found in the calendar.");
             return;
         }
 
-        const event = await getUpcomingMainOpEvent();
-        const ts = Math.floor(nextPostTime.getTime() / 1000);
-        const opLabel = event ? ` for **${event.title}**` : "";
         const leadHours = config.operations.scheduledMainOpPostLeadHours;
+        const postTarget = getMainOpScheduledPostTarget(event, config);
+
+        if (!nextPostTime) {
+            await interaction.editReply(
+                [
+                    `The scheduled post window for **${event.title}** has already passed.`,
+                    `• Post date (Eastern): **${formatEasternDateTime(postTarget)}**`,
+                    `• Op starts (Eastern): **${formatEasternDateTime(event.startUtc)}**`,
+                    `Autopost only runs on that specific Eastern calendar date — not on other days with the same weekday.`,
+                    `Use \`/mainop\` to post manually if needed.`,
+                ].join("\n"),
+            );
+            return;
+        }
+
+        const ts = Math.floor(nextPostTime.getTime() / 1000);
+        const opLabel = ` for **${event.title}**`;
 
         const lines = [
             `Next scheduled main op signup post${opLabel}:`,
             `• Your time: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)})`,
             `• Eastern: **${formatEasternDateTime(nextPostTime)}**`,
-            `Posts at **00:00 US Eastern** on the op’s calendar day (or the day before if the op starts within **${leadHours}** hours of that midnight).`,
+            `Posts at **00:00 US Eastern** on **${formatEasternDateTime(postTarget)}** (or the prior Eastern day if the op starts within **${leadHours}** hours of that midnight). Only that specific calendar date — not other weeks with the same weekday.`,
         ];
 
         if (event) {

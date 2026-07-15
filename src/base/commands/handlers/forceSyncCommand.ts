@@ -33,17 +33,24 @@ export async function handleForceMemberSync(
     onSyncEnd: () => void,
     processQueuedLeaves: () => Promise<void>,
 ): Promise<void> {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    // Claim the sync lock before any await so concurrent /forcesync + auto-sync cannot both enter.
+    onSyncStart();
+
+    try {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    } catch (err) {
+        onSyncEnd();
+        throw err;
+    }
 
     const guild = interaction.guild;
     if (!guild) {
+        onSyncEnd();
         await interaction.editReply("This command can only be used in a server.");
         return;
     }
 
     await interaction.editReply(deferMessageForMode(mode));
-
-    onSyncStart();
 
     (async () => {
         try {
@@ -105,17 +112,16 @@ export async function handleForceMemberSync(
             } catch (err) {
                 console.error("[ForceSync] Failed to post to logs channel:", err);
             }
-
-            onSyncEnd();
-            await processQueuedLeaves();
         } catch (err) {
             console.error("[ForceSync] Error:", err);
-            onSyncEnd();
             try {
                 await interaction.editReply("Failed to run force sync. Check logs for details.");
             } catch {
                 // ignore edit errors (interaction might be gone)
             }
+        } finally {
+            onSyncEnd();
+            await processQueuedLeaves();
         }
     })();
 }

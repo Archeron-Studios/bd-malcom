@@ -1,10 +1,20 @@
-import { ChatInputCommandInteraction, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder } from "discord.js";
+import { ChatInputCommandInteraction, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder, MessageFlags } from "discord.js";
 import * as fs from "fs";
 import * as path from "path";
 import * as https from "https";
 import * as http from "http";
 import { ConfigLoader } from "../../classes/ConfigLoader.js";
 import { Logger } from "../../classes/Logger.js";
+
+export async function handleUploadPboInfoButton(interaction: import("discord.js").ButtonInteraction): Promise<void> {
+    if (interaction.customId !== "upload_pbo_info") return;
+
+    await interaction.reply({
+        content:
+            "Use `/sendpbo` in the upload channel and attach your `.pbo` file. Only `.pbo` files are accepted.",
+        flags: MessageFlags.Ephemeral,
+    });
+}
 
 export async function handleUploadPbo(interaction: ChatInputCommandInteraction): Promise<void> {
     await interaction.deferReply();

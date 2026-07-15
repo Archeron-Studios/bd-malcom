@@ -5,7 +5,7 @@ import type { IConfig } from "../interfaces/iConfig.js";
 import { ConfigLoader } from "./ConfigLoader.js";
 import { RoleSyncService } from "./RoleSyncService.js";
 import { registerCommands } from "../commands/registerCommands.js";
-import { handleUploadPbo, handleSendPbo } from "../commands/handlers/uploadPboCommand.js";
+import { handleUploadPbo, handleSendPbo, handleUploadPboInfoButton } from "../commands/handlers/uploadPboCommand.js";
 import { handleGetRoleId } from "../commands/handlers/getRoleIdCommand.js";
 import { handleForceMemberSync } from "../commands/handlers/forceSyncCommand.js";
 import { handleNameCheck } from "../commands/handlers/nameCheckCommand.js";
@@ -24,7 +24,11 @@ import {
     postMainOpToChannel,
     getNextScheduledMainOpPostTime,
     formatEasternDateTime,
+    shouldRunScheduledMainOpPostNow,
+    getMainOpScheduledPostTarget,
+    getUpcomingMainOpEvent,
     handleCheckNextMainPost,
+    MAX_SET_TIMEOUT_MS,
     handleClearSignups,
     handleResetAnnouncement,
     finalizeEndedOpSignups,
@@ -40,6 +44,8 @@ export default class CustomClient extends Client implements ICustomClient {
     private memberLeaveQueue: Array<import("discord.js").GuildMember | import("discord.js").PartialGuildMember> = [];
     private mainOpSignupStore: Map<string, SignupEntry[]> = new Map<string, SignupEntry[]>();
     private mainOpScheduleTimeout: NodeJS.Timeout | null = null;
+    private mainOpScheduleGeneration = 0;
+    private syncRunning = false;
     private signupPurgeIntervalHandle: ReturnType<typeof setInterval> | null = null;
     private roleSyncInitialTimeout: ReturnType<typeof setTimeout> | null = null;
     private roleSyncIntervalHandle: ReturnType<typeof setInterval> | null = null;
@@ -63,7 +69,7 @@ export default class CustomClient extends Client implements ICustomClient {
         if (this.isReady()) {
             this.scheduleRoleSync();
             this.scheduleMainOpPosts();
-            this.scheduleSignupPurge();
+            this.scheduleSignupPurge(false);
             registerCommands(this.config.token, this.config.clientId, this.config.guildId, this.config)
                 .catch((err) => console.error("[Commands] Failed to re-register commands after config reload:", err));
         }
@@ -92,20 +98,22 @@ export default class CustomClient extends Client implements ICustomClient {
         });
 
         this.on("interactionCreate", async (interaction) => {
-            if (interaction.isButton()) {
-                await handleMainOpSignup(interaction, this.mainOpSignupStore, this.config);
-                await handleMainOpLoaButton(interaction, this.config);
-                await handleMainOpUnAttendButton(interaction, this.mainOpSignupStore, this.config);
-                await handleMainOpUnLoaButton(interaction, this.mainOpSignupStore, this.config);
-                return;
-            }
+            try {
+                if (interaction.isButton()) {
+                    await handleUploadPboInfoButton(interaction);
+                    await handleMainOpSignup(interaction, this.mainOpSignupStore, this.config);
+                    await handleMainOpLoaButton(interaction, this.config);
+                    await handleMainOpUnAttendButton(interaction, this.mainOpSignupStore, this.config);
+                    await handleMainOpUnLoaButton(interaction, this.mainOpSignupStore, this.config);
+                    return;
+                }
 
-            if (interaction.isModalSubmit()) {
-                await handleMainOpLoaModal(interaction, this.mainOpSignupStore, this.config);
-                return;
-            }
+                if (interaction.isModalSubmit()) {
+                    await handleMainOpLoaModal(interaction, this.mainOpSignupStore, this.config);
+                    return;
+                }
 
-            if (!interaction.isChatInputCommand()) return;
+                if (!interaction.isChatInputCommand()) return;
 
             // Log the command execution
             Logger.logCommand(
@@ -136,6 +144,18 @@ export default class CustomClient extends Client implements ICustomClient {
                         });
                         break;
                     }
+                    if (this.syncRunning) {
+                        await interaction.reply({
+                            content: "A role sync is already in progress. Try again in a few minutes.",
+                            flags: MessageFlags.Ephemeral,
+                        });
+                        break;
+                    }
+                    // Set the lock synchronously before awaiting handleForceMemberSync (which may
+                    // defer). handleForceMemberSync calls onSyncStart immediately as a second
+                    // line of defense; onSyncEnd clears both flags when the sync finishes.
+                    this.syncRunning = true;
+                    this.isSyncing = true;
                     const syncMode =
                         interaction.commandName === "forcerolesync"
                             ? "roles"
@@ -149,21 +169,15 @@ export default class CustomClient extends Client implements ICustomClient {
                         this.config.channels.logs,
                         syncMode,
                         () => {
+                            this.syncRunning = true;
                             this.isSyncing = true;
                         },
                         () => {
+                            this.syncRunning = false;
                             this.isSyncing = false;
                         },
                         async () => {
-                            if (this.memberLeaveQueue.length > 0) {
-                                console.log(`[ForceSync] Processing ${this.memberLeaveQueue.length} queued member leave event(s)`);
-                                const s2Channel = await this.getS2Channel();
-                                const targetChannel = s2Channel || await this.getHelloChannel();
-                                for (const member of this.memberLeaveQueue) {
-                                    await handleMemberLeave(member, targetChannel);
-                                }
-                                this.memberLeaveQueue = [];
-                            }
+                            await this.processMemberLeaveQueue();
                         },
                     );
                     break;
@@ -309,6 +323,19 @@ export default class CustomClient extends Client implements ICustomClient {
                 case "honeypot":
                     await handleHoneypotCommand(interaction, this.config, () => this.reloadRuntimeConfig());
                     break;
+            }
+            } catch (err) {
+                Logger.logError("InteractionCreate", err);
+                if (interaction.isRepliable()) {
+                    const message = "Something went wrong while handling that interaction.";
+                    if (interaction.deferred || interaction.replied) {
+                        await interaction.editReply({ content: message }).catch(() => undefined);
+                    } else {
+                        await interaction
+                            .reply({ content: message, flags: MessageFlags.Ephemeral })
+                            .catch(() => undefined);
+                    }
+                }
             }
         });
 
@@ -644,7 +671,7 @@ export default class CustomClient extends Client implements ICustomClient {
 
         this.scheduleRoleSync();
         this.scheduleMainOpPosts();
-        this.scheduleSignupPurge();
+        this.scheduleSignupPurge(true);
 
         const guild = this.guilds.cache.get(this.config.guildId);
         if (guild) {
@@ -654,7 +681,7 @@ export default class CustomClient extends Client implements ICustomClient {
         }
     }
 
-    private scheduleSignupPurge(): void {
+    private scheduleSignupPurge(runImmediately = false): void {
         if (this.signupPurgeIntervalHandle !== null) {
             clearInterval(this.signupPurgeIntervalHandle);
             this.signupPurgeIntervalHandle = null;
@@ -668,7 +695,9 @@ export default class CustomClient extends Client implements ICustomClient {
             });
         };
 
-        runFinalize();
+        if (runImmediately) {
+            runFinalize();
+        }
         this.signupPurgeIntervalHandle = setInterval(runFinalize, 60 * 60 * 1000);
     }
 
@@ -709,45 +738,49 @@ export default class CustomClient extends Client implements ICustomClient {
         console.log(`[Bot] Automatic role sync scheduled (every ${this.config.roleAutoSyncIntervalMinutes} minutes)`);
     }
 
+    private async processMemberLeaveQueue(): Promise<void> {
+        if (this.memberLeaveQueue.length === 0) return;
+
+        console.log(`[MemberLeave] Processing ${this.memberLeaveQueue.length} queued member leave event(s)`);
+        Logger.logEvent("MemberLeave", `Processing ${this.memberLeaveQueue.length} queued member leave events`);
+        const s2Channel = await this.getS2Channel();
+        const targetChannel = s2Channel || (await this.getHelloChannel());
+        for (const member of this.memberLeaveQueue) {
+            await handleMemberLeave(member, targetChannel);
+        }
+        this.memberLeaveQueue = [];
+    }
+
     private async runScheduledSync(): Promise<void> {
         if (!this.config.features.roleSyncEnabled || !this.config.features.autoRoleSyncEnabled) {
             return;
         }
+        if (this.syncRunning) {
+            console.log("[AutoSync] Sync already in progress, skipping scheduled run.");
+            return;
+        }
+
+        this.syncRunning = true;
+        this.isSyncing = true;
         try {
-            this.isSyncing = true;
             console.log("[AutoSync] isSyncing flag set to TRUE");
             console.log("[AutoSync] Starting role sync...");
-            Logger.logEvent('AutoSync', 'Starting scheduled role sync');
-            
-            // Use logs channel for sync reports, fallback to hello channel
-            const logsChannel = await this.getLogsChannel();
-            const targetChannel = logsChannel || await this.getHelloChannel();
-            await this.syncRoles(targetChannel);
-            
-            console.log("[AutoSync] Role sync complete.");
-            console.log("[AutoSync] isSyncing flag set to FALSE");
-            Logger.logEvent('AutoSync', 'Scheduled role sync completed');
-            this.isSyncing = false;
+            Logger.logEvent("AutoSync", "Starting scheduled role sync");
 
-            // Process any queued member leave events
-            if (this.memberLeaveQueue.length > 0) {
-                console.log(`[AutoSync] Processing ${this.memberLeaveQueue.length} queued member leave event(s)`);
-                Logger.logEvent('AutoSync', `Processing ${this.memberLeaveQueue.length} queued member leave events`);
-                // Use S2 channel for member leaves, fallback to hello channel
-                const s2Channel = await this.getS2Channel();
-                const memberLeaveChannel = s2Channel || await this.getHelloChannel();
-                for (const member of this.memberLeaveQueue) {
-                    await handleMemberLeave(member, memberLeaveChannel);
-                }
-                this.memberLeaveQueue = [];
-            } else {
-                console.log("[AutoSync] No queued member leave events to process.");
-            }
+            const logsChannel = await this.getLogsChannel();
+            const targetChannel = logsChannel || (await this.getHelloChannel());
+            await this.syncRoles(targetChannel);
+
+            console.log("[AutoSync] Role sync complete.");
+            Logger.logEvent("AutoSync", "Scheduled role sync completed");
         } catch (err) {
             console.error("[AutoSync] Error during scheduled sync:", err);
-            Logger.logError('AutoSync', err);
-            console.log("[AutoSync] isSyncing flag set to FALSE (due to error)");
+            Logger.logError("AutoSync", err);
+        } finally {
+            console.log("[AutoSync] isSyncing flag set to FALSE");
+            this.syncRunning = false;
             this.isSyncing = false;
+            await this.processMemberLeaveQueue();
         }
     }
 
@@ -819,6 +852,9 @@ export default class CustomClient extends Client implements ICustomClient {
     }
 
     private scheduleMainOpPosts(): void {
+        this.mainOpScheduleGeneration++;
+        const generation = this.mainOpScheduleGeneration;
+
         if (this.mainOpScheduleTimeout) {
             clearTimeout(this.mainOpScheduleTimeout);
             this.mainOpScheduleTimeout = null;
@@ -827,29 +863,67 @@ export default class CustomClient extends Client implements ICustomClient {
             console.log("[MainOpScheduler] Scheduled main op posts are disabled in bot settings.");
             return;
         }
-        const scheduleNext = async () => {
-            const nextRun = await getNextScheduledMainOpPostTime(new Date(), this.config);
-            if (!nextRun) {
-                console.log("[MainOpScheduler] No upcoming main/campaign op in calendar. Rechecking in 1 hour.");
-                this.mainOpScheduleTimeout = setTimeout(() => {
-                    void scheduleNext();
-                }, 60 * 60 * 1000);
-                return;
+
+        const scheduleNext = async (): Promise<void> => {
+            if (generation !== this.mainOpScheduleGeneration) return;
+
+            try {
+                const nextRun = await getNextScheduledMainOpPostTime(new Date(), this.config);
+                if (generation !== this.mainOpScheduleGeneration) return;
+
+                if (!nextRun) {
+                    console.log("[MainOpScheduler] No upcoming main/campaign op in calendar. Rechecking in 1 hour.");
+                    this.mainOpScheduleTimeout = setTimeout(() => {
+                        void scheduleNext();
+                    }, 60 * 60 * 1000);
+                    return;
+                }
+
+                const delayMs = Math.max(1000, nextRun.getTime() - Date.now());
+                console.log(
+                    `[MainOpScheduler] Next main op post scheduled for ${nextRun.toISOString()} / ${formatEasternDateTime(nextRun)} (${delayMs}ms).`,
+                );
+
+                const armTimer = (remainingMs: number): void => {
+                    if (generation !== this.mainOpScheduleGeneration) return;
+
+                    const chunkMs = Math.min(Math.max(1000, remainingMs), MAX_SET_TIMEOUT_MS);
+                    if (this.mainOpScheduleTimeout) {
+                        clearTimeout(this.mainOpScheduleTimeout);
+                    }
+
+                    this.mainOpScheduleTimeout = setTimeout(async () => {
+                        if (generation !== this.mainOpScheduleGeneration) return;
+
+                        const stillRemaining = nextRun.getTime() - Date.now();
+                        if (stillRemaining > 1000) {
+                            armTimer(stillRemaining);
+                            return;
+                        }
+
+                        try {
+                            await this.postScheduledMainOp();
+                        } catch (err) {
+                            console.error("[MainOpScheduler] Scheduled post callback failed:", err);
+                            Logger.logError("MainOpScheduler", err);
+                        } finally {
+                            if (generation === this.mainOpScheduleGeneration) {
+                                await scheduleNext();
+                            }
+                        }
+                    }, chunkMs);
+                };
+
+                armTimer(delayMs);
+            } catch (err) {
+                console.error("[MainOpScheduler] Failed to schedule next post:", err);
+                Logger.logError("MainOpScheduler", err);
+                if (generation === this.mainOpScheduleGeneration) {
+                    this.mainOpScheduleTimeout = setTimeout(() => {
+                        void scheduleNext();
+                    }, 5 * 60 * 1000);
+                }
             }
-
-            const delayMs = Math.max(1000, nextRun.getTime() - Date.now());
-            console.log(
-                `[MainOpScheduler] Next main op post scheduled for ${nextRun.toISOString()} / ${formatEasternDateTime(nextRun)} (${delayMs}ms).`,
-            );
-
-            if (this.mainOpScheduleTimeout) {
-                clearTimeout(this.mainOpScheduleTimeout);
-            }
-
-            this.mainOpScheduleTimeout = setTimeout(async () => {
-                await this.postScheduledMainOp();
-                await scheduleNext();
-            }, delayMs);
         };
 
         void scheduleNext();
@@ -857,6 +931,20 @@ export default class CustomClient extends Client implements ICustomClient {
 
     private async postScheduledMainOp(): Promise<void> {
         try {
+            const event = await getUpcomingMainOpEvent();
+            if (!event) {
+                console.log("[MainOpScheduler] No upcoming main/campaign op to post.");
+                return;
+            }
+
+            if (!shouldRunScheduledMainOpPostNow(event, new Date(), this.config)) {
+                const target = getMainOpScheduledPostTarget(event, this.config);
+                console.log(
+                    `[MainOpScheduler] Skipping scheduled post — today is not the post date for "${event.title}" (post date: ${formatEasternDateTime(target)}).`,
+                );
+                return;
+            }
+
             const announcementsChannel = await this.getAnnouncementsChannel();
             if (!announcementsChannel) {
                 console.warn("[MainOpScheduler] Could not resolve announcements channel. Skipping this scheduled post.");
