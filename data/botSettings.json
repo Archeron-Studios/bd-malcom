@@ -31,11 +31,13 @@
     "roleSyncEnabled": true,
     "autoRoleSyncEnabled": true,
     "scheduledMainOpPostsEnabled": true,
-    "honeypotEnabled": false
+    "honeypotEnabled": true
   },
   "honeypot": {
-    "channelIds": [],
-    "action": "kick",
+    "channelIds": [
+      "1523816384243568782"
+    ],
+    "action": "ban",
     "logChannelId": "",
     "exemptRoleIds": [],
     "deleteMessageSeconds": 3600,
