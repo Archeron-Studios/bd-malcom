@@ -448,6 +448,20 @@ export async function getNextScheduledMainOpPostTime(
     const event = await getUpcomingMainOpEvent();
     if (!event) return null;
 
+    const posted = await prisma.bd_op_event.findUnique({
+        where: { id: event.id },
+        select: { discordSignupMessageId: true },
+    });
+    const stored = posted?.discordSignupMessageId?.trim();
+    if (stored && !isPostingSentinel(stored)) {
+        // Signup already exists — don't catch-up-loop every second; wait for the next calendar event.
+        return event.startUtc.getTime() > from.getTime() ? event.startUtc : null;
+    }
+    if (stored && isPostingSentinel(stored)) {
+        // Another post is in flight — poll again shortly instead of every 1s forever.
+        return new Date(from.getTime() + 30_000);
+    }
+
     const postTime = getMainOpScheduledPostTime(event, from, config);
     if (postTime) return postTime;
 

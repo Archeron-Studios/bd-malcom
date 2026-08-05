@@ -961,7 +961,9 @@ export default class CustomClient extends Client implements ICustomClient {
             if (result.status === "posted") {
                 console.log(`[MainOpScheduler] Main op signup posted to #${announcementsChannel.name}.`);
             } else if (result.status === "already_posted") {
-                console.log(`[MainOpScheduler] Signup post already exists (${result.messageUrl}).`);
+                console.log(
+                    `[MainOpScheduler] Signup post already exists (${result.messageUrl}); waiting until this op starts before scheduling the next.`,
+                );
             } else if (result.status === "no_event") {
                 console.log("[MainOpScheduler] No upcoming main/campaign op to post.");
             }
