@@ -1,4 +1,4 @@
-import { resolveRankAbbrev } from "./rankAbbreviations.js";
+import { RANK_LABEL_TO_ABBR, resolveRankAbbrev } from "./rankAbbreviations.js";
 
 export const DISCORD_NICKNAME_MAX_LENGTH = 32;
 
@@ -68,6 +68,58 @@ export interface BuildNicknameInput {
     playerName: string | null | undefined;
     template?: string | null;
     rankAbbrevOverrides?: Record<string, string> | undefined;
+}
+
+/** Player name only, clamped to Discord's nickname limit. Null when the name is empty. */
+export function buildRanklessNickname(playerName: string | null | undefined): string | null {
+    const player = sanitizeNicknameSegment(playerName ?? "");
+    if (!player) {
+        return null;
+    }
+    if (player.length <= DISCORD_NICKNAME_MAX_LENGTH) {
+        return player;
+    }
+    const clipped = player.slice(0, DISCORD_NICKNAME_MAX_LENGTH).trimEnd();
+    return clipped.length > 0 ? clipped : null;
+}
+
+/**
+ * Removes a leading rank abbreviation (`Cpl. Jane Doe` → `Jane Doe`).
+ * Matches built-in abbreviations plus any nickname override values, longest first.
+ * Returns null when no known rank prefix is present.
+ */
+export function stripRankPrefixFromNickname(
+    nickname: string | null | undefined,
+    extraAbbreviations?: Record<string, string>,
+): string | null {
+    const current = sanitizeNicknameSegment(nickname ?? "");
+    if (!current) {
+        return null;
+    }
+
+    const abbreviations = new Set<string>(Object.values(RANK_LABEL_TO_ABBR));
+    if (extraAbbreviations) {
+        for (const value of Object.values(extraAbbreviations)) {
+            const trimmed = sanitizeNicknameSegment(value);
+            if (trimmed) {
+                abbreviations.add(trimmed);
+            }
+        }
+    }
+
+    const ordered = [...abbreviations].sort((a, b) => b.length - a.length);
+    const lower = current.toLowerCase();
+    for (const abbr of ordered) {
+        const prefixBase = abbr.toLowerCase();
+        const candidates = [`${prefixBase}. `, `${prefixBase}.`, `${prefixBase} `];
+        for (const prefix of candidates) {
+            if (!lower.startsWith(prefix)) {
+                continue;
+            }
+            return buildRanklessNickname(current.slice(prefix.length));
+        }
+    }
+    return null;
 }
 
 /** Returns null if `playerName` is missing after trim — caller should skip Discord nickname updates. */

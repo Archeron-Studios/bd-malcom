@@ -87,6 +87,15 @@ export const MAX_SET_TIMEOUT_MS = 2_147_483_647;
 const SIGNUP_POST_CLAIM_SENTINEL = "__posting__";
 /** Placeholder written to `discordLoaBoardMessageId` while a board post is in flight. */
 const LOA_BOARD_CLAIM_SENTINEL = "__posting__";
+/**
+ * How long a concurrent caller waits for an in-flight signup post before giving up.
+ * Must be longer than a slow Discord `channel.send` + embed build — the old ~3s wait
+ * caused reclaim-while-still-posting duplicates.
+ */
+const SIGNUP_POST_IN_FLIGHT_WAIT_ATTEMPTS = 60;
+const SIGNUP_POST_IN_FLIGHT_WAIT_MS = 500;
+/** Only steal a `__posting__` claim after it has been held at least this long (crash recovery). */
+const SIGNUP_POST_CLAIM_STALE_MS = 2 * 60 * 1000;
 
 const mainOpSignupExpiryStore: SignupExpiryStore = new Map<string, number>();
 const mainOpSignupTimeoutStore: Map<string, NodeJS.Timeout> = new Map<string, NodeJS.Timeout>();
@@ -95,6 +104,8 @@ const signupPostContextStore: PostContextStore = new Map<string, SignupPostConte
 const announcementEditQueues = new Map<string, Promise<unknown>>();
 /** Serializes LOA board sync per op event. */
 const loaBoardSyncQueues = new Map<string, Promise<unknown>>();
+/** Serializes signup announcement posts per op event (same process). */
+const signupPostQueues = new Map<string, Promise<unknown>>();
 /** opEventId → Discord message id (dedupe option A). */
 const opEventPostedMessageStore: Map<string, string> = new Map<string, string>();
 
@@ -532,8 +543,36 @@ function runLoaBoardSync<T>(opEventId: string, task: () => Promise<T>): Promise<
     }) as Promise<T>;
 }
 
+function runSignupPostQueue<T>(opEventId: string, task: () => Promise<T>): Promise<T> {
+    const prev = signupPostQueues.get(opEventId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(task);
+    signupPostQueues.set(opEventId, next);
+    return next.finally(() => {
+        if (signupPostQueues.get(opEventId) === next) {
+            signupPostQueues.delete(opEventId);
+        }
+    }) as Promise<T>;
+}
+
+function isSignupPostClaimSentinel(messageId: string | null | undefined): boolean {
+    if (!messageId) return false;
+    return messageId === SIGNUP_POST_CLAIM_SENTINEL || messageId.startsWith(`${SIGNUP_POST_CLAIM_SENTINEL}:`);
+}
+
 function isPostingSentinel(messageId: string | null | undefined): boolean {
-    return messageId === SIGNUP_POST_CLAIM_SENTINEL || messageId === LOA_BOARD_CLAIM_SENTINEL;
+    return isSignupPostClaimSentinel(messageId) || messageId === LOA_BOARD_CLAIM_SENTINEL;
+}
+
+function makeSignupPostClaimSentinel(): string {
+    return `${SIGNUP_POST_CLAIM_SENTINEL}:${Date.now()}`;
+}
+
+/** Age of a claim sentinel in ms, or null if not a signup claim. Untimestamped legacy → treated as stale. */
+function signupPostClaimAgeMs(messageId: string): number | null {
+    if (messageId === SIGNUP_POST_CLAIM_SENTINEL) return SIGNUP_POST_CLAIM_STALE_MS;
+    const match = /^__posting__:(\d+)$/.exec(messageId);
+    if (!match) return null;
+    return Math.max(0, Date.now() - Number(match[1]));
 }
 
 function isUnknownDiscordMessageError(err: unknown): boolean {
@@ -569,42 +608,91 @@ async function replyButtonEphemeral(
 
 type SignupPostClaimResult = "claimed" | "already_posted" | "in_progress";
 
-async function tryClaimSignupPost(opEventId: string): Promise<SignupPostClaimResult> {
+async function tryClaimSignupPost(
+    opEventId: string,
+): Promise<{ result: SignupPostClaimResult; claimToken: string | null }> {
+    const claimToken = makeSignupPostClaimSentinel();
     const claimed = await prisma.bd_op_event.updateMany({
         where: { id: opEventId, discordSignupMessageId: null },
-        data: { discordSignupMessageId: SIGNUP_POST_CLAIM_SENTINEL },
+        data: { discordSignupMessageId: claimToken },
     });
-    if (claimed.count > 0) return "claimed";
+    if (claimed.count > 0) return { result: "claimed", claimToken };
 
     const event = await prisma.bd_op_event.findUnique({
         where: { id: opEventId },
         select: { discordSignupMessageId: true },
     });
     const stored = event?.discordSignupMessageId?.trim();
-    if (!stored || isPostingSentinel(stored)) return "in_progress";
-    return "already_posted";
+    if (!stored || isSignupPostClaimSentinel(stored)) {
+        return { result: "in_progress", claimToken: null };
+    }
+    return { result: "already_posted", claimToken: null };
 }
 
-async function releaseSignupPostClaim(opEventId: string): Promise<void> {
+async function releaseSignupPostClaim(opEventId: string, claimToken?: string | null): Promise<void> {
+    if (claimToken) {
+        await prisma.bd_op_event
+            .updateMany({
+                where: { id: opEventId, discordSignupMessageId: claimToken },
+                data: { discordSignupMessageId: null },
+            })
+            .catch(() => undefined);
+        return;
+    }
+
+    const event = await prisma.bd_op_event
+        .findUnique({
+            where: { id: opEventId },
+            select: { discordSignupMessageId: true },
+        })
+        .catch(() => null);
+    const stored = event?.discordSignupMessageId?.trim();
+    if (!stored || !isSignupPostClaimSentinel(stored)) return;
+
     await prisma.bd_op_event
         .updateMany({
-            where: { id: opEventId, discordSignupMessageId: SIGNUP_POST_CLAIM_SENTINEL },
+            where: { id: opEventId, discordSignupMessageId: stored },
             data: { discordSignupMessageId: null },
         })
         .catch(() => undefined);
 }
 
-/** Steal a stuck `__posting__` claim (crash mid-post) so a later attempt can proceed. */
-async function reclaimStaleSignupPostClaim(opEventId: string): Promise<boolean> {
-    await releaseSignupPostClaim(opEventId);
-    const claimed = await tryClaimSignupPost(opEventId);
-    return claimed === "claimed";
+/**
+ * Steal a stuck `__posting__` claim (crash mid-post) so a later attempt can proceed.
+ * Only succeeds when the claim value is unchanged and older than {@link SIGNUP_POST_CLAIM_STALE_MS}.
+ */
+async function reclaimStaleSignupPostClaim(
+    opEventId: string,
+): Promise<{ reclaimed: boolean; claimToken: string | null }> {
+    const event = await prisma.bd_op_event.findUnique({
+        where: { id: opEventId },
+        select: { discordSignupMessageId: true },
+    });
+    const stored = event?.discordSignupMessageId?.trim();
+    if (!stored || !isSignupPostClaimSentinel(stored)) {
+        return { reclaimed: false, claimToken: null };
+    }
+
+    const ageMs = signupPostClaimAgeMs(stored);
+    if (ageMs === null || ageMs < SIGNUP_POST_CLAIM_STALE_MS) {
+        return { reclaimed: false, claimToken: null };
+    }
+
+    const claimToken = makeSignupPostClaimSentinel();
+    // Atomic swap: only reclaim if the exact sentinel is still held (no release-to-null race).
+    const claimed = await prisma.bd_op_event.updateMany({
+        where: { id: opEventId, discordSignupMessageId: stored },
+        data: { discordSignupMessageId: claimToken },
+    });
+    return claimed.count > 0
+        ? { reclaimed: true, claimToken }
+        : { reclaimed: false, claimToken: null };
 }
 
 async function waitForExistingSignupPost(
     channel: TextChannel,
     opEventId: string,
-    maxAttempts = 10,
+    maxAttempts = SIGNUP_POST_IN_FLIGHT_WAIT_ATTEMPTS,
 ): Promise<string | null> {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const existingUrl = await findExistingPostForEvent(channel, opEventId);
@@ -616,13 +704,13 @@ async function waitForExistingSignupPost(
         });
         const stored = event?.discordSignupMessageId?.trim();
         // Real ID appeared but fetch failed — keep waiting; sentinel means still in flight.
-        if (stored && !isPostingSentinel(stored)) {
+        if (stored && !isSignupPostClaimSentinel(stored)) {
             const url = await findExistingPostForEvent(channel, opEventId);
             if (url) return url;
         }
         if (!stored) return null;
 
-        await sleepMs(300);
+        await sleepMs(SIGNUP_POST_IN_FLIGHT_WAIT_MS);
     }
     return null;
 }
@@ -1629,6 +1717,7 @@ async function sendOpSignupMessage(
     postContext: SignupPostContext,
     config: IConfig,
     calendarEvent: OpEventSnapshot | null,
+    claimToken?: string | null,
 ): Promise<Message> {
     const expiresAt =
         resolveSignupCloseAtMs(postContext, calendarEvent) ?? Date.now() + SIGNUP_FALLBACK_DURATION_MS;
@@ -1653,6 +1742,25 @@ async function sendOpSignupMessage(
         embeds: [embed],
         components,
     });
+
+    if (postContext.opEventId && claimToken) {
+        const latest = await prisma.bd_op_event.findUnique({
+            where: { id: postContext.opEventId },
+            select: { discordSignupMessageId: true },
+        });
+        const stored = latest?.discordSignupMessageId?.trim();
+        const lostClaim =
+            stored !== claimToken &&
+            (isSignupPostClaimSentinel(stored) || (Boolean(stored) && stored !== message.id));
+        if (lostClaim) {
+            await message.delete().catch(() => undefined);
+            mainOpSignupExpiryStore.delete(placeholderId);
+            signupPostContextStore.delete(placeholderId);
+            throw new Error(
+                `Signup post claim lost after Discord send (opEventId=${postContext.opEventId}); deleted duplicate message`,
+            );
+        }
+    }
 
     signupStore.set(message.id, []);
     mainOpSignupExpiryStore.set(message.id, expiresAt);
@@ -1722,32 +1830,59 @@ async function postCalendarOpToChannel(
     source: "command" | "schedule",
     requestedBy?: { id: string; tag: string },
 ): Promise<PostOpResult> {
+    return runSignupPostQueue(event.id, () =>
+        postCalendarOpToChannelLocked(
+            channel,
+            signupStore,
+            postContext,
+            config,
+            event,
+            logLabel,
+            source,
+            requestedBy,
+        ),
+    );
+}
+
+async function postCalendarOpToChannelLocked(
+    channel: TextChannel,
+    signupStore: SignupStore,
+    postContext: SignupPostContext,
+    config: IConfig,
+    event: OpEventSnapshot,
+    logLabel: string,
+    source: "command" | "schedule",
+    requestedBy?: { id: string; tag: string },
+): Promise<PostOpResult> {
     const existingUrl = await findExistingPostForEvent(channel, event.id);
     if (existingUrl) {
         return { status: "already_posted", messageUrl: existingUrl };
     }
 
-    let claim = await tryClaimSignupPost(event.id);
-    if (claim === "already_posted") {
+    let claimToken: string | null = null;
+    const claim = await tryClaimSignupPost(event.id);
+    if (claim.result === "already_posted") {
         const url = await findExistingPostForEvent(channel, event.id);
         return url
             ? { status: "already_posted", messageUrl: url }
             : { status: "already_posted", messageUrl: messageUrl(channel.guildId, channel.id, "unknown") };
     }
-    if (claim === "in_progress") {
+    if (claim.result === "in_progress") {
         const url = await waitForExistingSignupPost(channel, event.id);
         if (url) {
             return { status: "already_posted", messageUrl: url };
         }
 
-        // Wait timed out — likely a stale `__posting__` from a crashed process. Reclaim and post.
-        const reclaimed = await reclaimStaleSignupPostClaim(event.id);
-        if (!reclaimed) {
+        // Wait finished with no message — only reclaim if the claim is genuinely stale
+        // (crash mid-post). A live Discord send can easily exceed a few seconds; stealing
+        // that claim is what produced duplicate scheduled announcements.
+        const reclaim = await reclaimStaleSignupPostClaim(event.id);
+        if (!reclaim.reclaimed) {
             const after = await findExistingPostForEvent(channel, event.id);
             if (after) {
                 return { status: "already_posted", messageUrl: after };
             }
-            Logger.logEvent(logLabel, "Signup post claim still held after wait; skipping", {
+            Logger.logEvent(logLabel, "Signup post still in flight; skipping to avoid duplicate", {
                 opEventId: event.id,
                 source,
             });
@@ -1756,12 +1891,21 @@ async function postCalendarOpToChannel(
                 messageUrl: messageUrl(channel.guildId, channel.id, "pending"),
             };
         }
-        claim = "claimed";
+        claimToken = reclaim.claimToken;
         Logger.logEvent(logLabel, "Reclaimed stale signup post claim", { opEventId: event.id, source });
+    } else {
+        claimToken = claim.claimToken;
     }
 
     try {
-        const message = await sendOpSignupMessage(channel, signupStore, postContext, config, event);
+        const message = await sendOpSignupMessage(
+            channel,
+            signupStore,
+            postContext,
+            config,
+            event,
+            claimToken,
+        );
 
         Logger.logEvent(logLabel, `Signup posted (${source})`, {
             source,
@@ -1775,7 +1919,7 @@ async function postCalendarOpToChannel(
 
         return { status: "posted", message };
     } catch (err) {
-        await releaseSignupPostClaim(event.id);
+        await releaseSignupPostClaim(event.id, claimToken);
         throw err;
     }
 }
