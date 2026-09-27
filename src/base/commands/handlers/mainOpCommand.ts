@@ -27,6 +27,12 @@ import prisma from "../../classes/Database.js";
 import { Logger } from "../../classes/Logger.js";
 import type { IConfig, IRoleMappings } from "../../interfaces/iConfig.js";
 import { DEFAULT_OP_IMAGE_URL, DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS } from "../../interfaces/iConfig.js";
+import {
+    announcementsChannelIdForRegion,
+    COMPANY_LABEL_BY_REGION,
+    resolveOpRegion,
+    type OpRegion,
+} from "../../lib/opRegion.js";
 
 export interface SignupEntry {
     userId: string;
@@ -52,10 +58,12 @@ export interface SignupPostContext {
     signupClosesAt?: number;
     loaEnabled: boolean;
     flatAttendance: boolean;
+    region?: OpRegion | null;
 }
 
 interface SquadMappingConfig {
     squadOrder: string[];
+    squadOrderByRegion?: Partial<Record<OpRegion, string[]>>;
     assignmentToSquad: Record<string, string>;
     squadToAssignmentKey: Record<string, string>;
     squadEmoji: Record<string, string>;
@@ -71,6 +79,8 @@ export interface OpEventSnapshot {
     zeusName: string | null;
     secondaryZeusName: string | null;
     opImageUrl: string | null;
+    timezone: string | null;
+    serverName: string | null;
 }
 
 const MAINOP_SIGNUP_BUTTON_ID = "mainop_signup";
@@ -119,6 +129,8 @@ const opEventSelect = {
     zeusName: true,
     secondaryZeusName: true,
     opImageUrl: true,
+    timezone: true,
+    serverName: true,
 } as const;
 
 function loadSquadMappings(): SquadMappingConfig {
@@ -130,6 +142,7 @@ function loadSquadMappings(): SquadMappingConfig {
 
         return {
             squadOrder: parsed.squadOrder ?? ["Unassigned"],
+            squadOrderByRegion: parsed.squadOrderByRegion ?? {},
             assignmentToSquad: parsed.assignmentToSquad ?? {},
             squadToAssignmentKey: parsed.squadToAssignmentKey ?? {},
             squadEmoji: parsed.squadEmoji ?? {},
@@ -137,6 +150,7 @@ function loadSquadMappings(): SquadMappingConfig {
     } catch {
         return {
             squadOrder: ["Unassigned"],
+            squadOrderByRegion: {},
             assignmentToSquad: {},
             squadToAssignmentKey: {},
             squadEmoji: {},
@@ -168,8 +182,49 @@ function buildDiscordRelativeTimestamp(date: Date): string {
     return `<t:${Math.floor(date.getTime() / 1000)}:R>`;
 }
 
-function resolveAnnouncementsChannelId(config: IConfig): string {
-    return config.channels.announcements.trim() || config.channels.mainop.trim();
+function resolveAnnouncementsChannelId(config: IConfig, region: OpRegion | null = null): string {
+    return announcementsChannelIdForRegion(config, region);
+}
+
+function candidateAnnouncementChannelIds(config: IConfig, region: OpRegion | null): string[] {
+    const ids = [
+        announcementsChannelIdForRegion(config, region),
+        announcementsChannelIdForRegion(config, null),
+        config.channels.announcementsEu.trim(),
+        config.channels.announcementsNa.trim(),
+    ];
+    return [...new Set(ids.filter((id) => id.length > 0))];
+}
+
+async function findAnnouncementMessage(
+    guild: Guild,
+    config: IConfig,
+    messageId: string,
+    region: OpRegion | null,
+): Promise<{ message: Message; channel: TextChannel } | null> {
+    for (const channelId of candidateAnnouncementChannelIds(config, region)) {
+        const channel = await guild.channels.fetch(channelId).catch(() => null);
+        if (!(channel instanceof TextChannel)) continue;
+        const message = await channel.messages.fetch(messageId).catch(() => null);
+        if (message) return { message, channel };
+    }
+    return null;
+}
+
+function allSquadNames(): string[] {
+    const names = [...squadMappings.squadOrder];
+    for (const list of Object.values(squadMappings.squadOrderByRegion ?? {})) {
+        for (const name of list ?? []) {
+            if (!names.includes(name)) names.push(name);
+        }
+    }
+    return names;
+}
+
+function squadOrderForRegion(region: OpRegion | null): string[] {
+    const regional = region ? squadMappings.squadOrderByRegion?.[region] : undefined;
+    if (regional && regional.length > 0) return regional;
+    return squadMappings.squadOrder;
 }
 
 function isPublicImageUrl(url: string | null | undefined): url is string {
@@ -275,9 +330,9 @@ export function parseFunOpTimeEst(input: string): Date | null {
     return null;
 }
 
-export async function getUpcomingMainOpEvent(): Promise<OpEventSnapshot | null> {
+export async function listUpcomingMainOpEvents(): Promise<OpEventSnapshot[]> {
     const now = new Date();
-    const event = await prisma.bd_op_event.findFirst({
+    return prisma.bd_op_event.findMany({
         where: {
             cancelled: false,
             opType: { in: [OpType.CAMPAIGN, OpType.SIDE_OPERATION] },
@@ -286,7 +341,28 @@ export async function getUpcomingMainOpEvent(): Promise<OpEventSnapshot | null> 
         orderBy: { startUtc: "asc" },
         select: opEventSelect,
     });
-    return event;
+}
+
+export async function getUpcomingMainOpEvent(): Promise<OpEventSnapshot | null> {
+    const events = await listUpcomingMainOpEvents();
+    return events[0] ?? null;
+}
+
+async function selectMainOpForManualPost(region: OpRegion | null): Promise<OpEventSnapshot | null> {
+    const events = await listUpcomingMainOpEvents();
+    if (!region) return events[0] ?? null;
+
+    const tagged = events.find((event) => resolveOpRegion(event) === region);
+    if (tagged) return tagged;
+
+    const untagged = events.find((event) => resolveOpRegion(event) === null);
+    if (!untagged) return null;
+
+    await prisma.bd_op_event.update({
+        where: { id: untagged.id },
+        data: { timezone: region },
+    });
+    return { ...untagged, timezone: region };
 }
 
 export async function getUpcomingFunOpEvent(): Promise<OpEventSnapshot | null> {
@@ -452,32 +528,77 @@ export function getNextMainOpPostTime(from: Date = new Date()): Date {
     return from;
 }
 
+export interface ScheduledMainOpPost {
+    at: Date;
+    event: OpEventSnapshot;
+}
+
+async function signupMessageIdByEventId(events: OpEventSnapshot[]): Promise<Map<string, string>> {
+    if (events.length === 0) return new Map();
+    const rows = await prisma.bd_op_event.findMany({
+        where: { id: { in: events.map((event) => event.id) } },
+        select: { id: true, discordSignupMessageId: true },
+    });
+    return new Map(rows.map((row) => [row.id, row.discordSignupMessageId?.trim() ?? ""]));
+}
+
+export async function getNextScheduledMainOpPost(
+    from: Date = new Date(),
+    config?: Pick<IConfig, "operations">,
+): Promise<ScheduledMainOpPost | null> {
+    const events = await listUpcomingMainOpEvents();
+    if (events.length === 0) return null;
+
+    const postedById = await signupMessageIdByEventId(events);
+    let earliest: ScheduledMainOpPost | null = null;
+    let nextStartAfterPosted: Date | null = null;
+
+    for (const event of events) {
+        const stored = postedById.get(event.id) ?? "";
+        if (stored && isPostingSentinel(stored)) {
+            return { at: new Date(from.getTime() + 30_000), event };
+        }
+        if (stored) {
+            if (event.startUtc.getTime() > from.getTime()) {
+                if (!nextStartAfterPosted || event.startUtc.getTime() < nextStartAfterPosted.getTime()) {
+                    nextStartAfterPosted = event.startUtc;
+                }
+            }
+            continue;
+        }
+
+        const postTime = getMainOpScheduledPostTime(event, from, config);
+        if (postTime && (!earliest || postTime.getTime() < earliest.at.getTime())) {
+            earliest = { at: postTime, event };
+        }
+    }
+
+    if (earliest) return earliest;
+    if (!nextStartAfterPosted) return null;
+    const waiting = events.find((event) => event.startUtc.getTime() === nextStartAfterPosted!.getTime());
+    return waiting ? { at: nextStartAfterPosted, event: waiting } : null;
+}
+
 export async function getNextScheduledMainOpPostTime(
     from: Date = new Date(),
     config?: Pick<IConfig, "operations">,
 ): Promise<Date | null> {
-    const event = await getUpcomingMainOpEvent();
-    if (!event) return null;
+    const next = await getNextScheduledMainOpPost(from, config);
+    return next?.at ?? null;
+}
 
-    const posted = await prisma.bd_op_event.findUnique({
-        where: { id: event.id },
-        select: { discordSignupMessageId: true },
+/** Upcoming main/campaign ops whose signup post should go out now and is not already posted. */
+export async function listDueScheduledMainOpEvents(
+    now: Date = new Date(),
+    config?: Pick<IConfig, "operations">,
+): Promise<OpEventSnapshot[]> {
+    const events = await listUpcomingMainOpEvents();
+    const postedById = await signupMessageIdByEventId(events);
+    return events.filter((event) => {
+        if (!shouldRunScheduledMainOpPostNow(event, now, config)) return false;
+        const stored = postedById.get(event.id) ?? "";
+        return !stored || isPostingSentinel(stored);
     });
-    const stored = posted?.discordSignupMessageId?.trim();
-    if (stored && !isPostingSentinel(stored)) {
-        // Signup already exists — don't catch-up-loop every second; wait for the next calendar event.
-        return event.startUtc.getTime() > from.getTime() ? event.startUtc : null;
-    }
-    if (stored && isPostingSentinel(stored)) {
-        // Another post is in flight — poll again shortly instead of every 1s forever.
-        return new Date(from.getTime() + 30_000);
-    }
-
-    const postTime = getMainOpScheduledPostTime(event, from, config);
-    if (postTime) return postTime;
-
-    // Post window for this op has passed — recheck after it starts for the next calendar event.
-    return event.startUtc.getTime() > from.getTime() ? event.startUtc : null;
 }
 
 function formatGuildEmojiLabel(
@@ -728,8 +849,9 @@ interface LoaBoardEntry {
 
 function assignmentSortKey(assignment: string): number {
     const squad = mapAssignmentToSquad(assignment);
-    const idx = squadMappings.squadOrder.indexOf(squad);
-    return idx >= 0 ? idx : squadMappings.squadOrder.length;
+    const order = allSquadNames();
+    const idx = order.indexOf(squad);
+    return idx >= 0 ? idx : order.length;
 }
 
 function formatLoaBoardLine(entry: LoaBoardEntry): string {
@@ -791,10 +913,11 @@ async function buildLoaBoardEmbed(
     }
 
     const sortedAssignments = [...grouped.keys()].sort((a, b) => assignmentSortKey(a) - assignmentSortKey(b));
-    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings);
-
+    const region = resolveOpRegion(calendarEvent);
+    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings, undefined, region);
+    const regionPrefix = region ? `${region} ` : "";
     const embed = new EmbedBuilder()
-        .setTitle(`${loaOperationLabel(calendarEvent.opType)} LOAs | ${calendarEvent.title}`)
+        .setTitle(`${regionPrefix}${loaOperationLabel(calendarEvent.opType)} LOAs | ${calendarEvent.title}`)
         .setDescription(
             `${buildDiscordTimestamp(calendarEvent.startUtc)} (${buildDiscordRelativeTimestamp(calendarEvent.startUtc)})`,
         )
@@ -925,11 +1048,17 @@ function buildTimeFieldFromEvent(event: OpEventSnapshot): string {
     );
 }
 
+function regionTitle(region: OpRegion | null, title: string): string {
+    return region ? `${region} ${title}` : title;
+}
+
 function postContextFromMainEvent(event: OpEventSnapshot): SignupPostContext {
+    const region = resolveOpRegion(event);
     return {
         kind: "main",
         opEventId: event.id,
-        title: `Main OP | ${event.title}`,
+        region,
+        title: regionTitle(region, `Main OP | ${event.title}`),
         description: event.description?.trim() || "The biweekly operations for the Black Dagger Company",
         timeFieldValue: buildTimeFieldFromEvent(event),
         color: 0xf39c12,
@@ -941,10 +1070,12 @@ function postContextFromMainEvent(event: OpEventSnapshot): SignupPostContext {
 }
 
 function postContextFromFunEvent(event: OpEventSnapshot): SignupPostContext {
+    const region = resolveOpRegion(event);
     return {
         kind: "fun",
         opEventId: event.id,
-        title: `Fun OP | ${event.title}`,
+        region,
+        title: regionTitle(region, `Fun OP | ${event.title}`),
         description: event.description?.trim() || "",
         timeFieldValue: buildTimeFieldFromEvent(event),
         color: 0x2ecc71,
@@ -1150,6 +1281,15 @@ async function resolveSignupRosterData(
     return roster;
 }
 
+function assignmentKeyForSquadEmoji(squadName: string, region: OpRegion | null): string {
+    const company = region === "EU" ? "Bravo" : "Alpha";
+    if (/^unslotted$/i.test(squadName)) return `Unslotted - ${company}`;
+    if (/^reserves?$/i.test(squadName)) return `Reserves - ${company}`;
+    if (/^1st platoon command$/i.test(squadName)) return `1st Platoon Command - ${company}`;
+    if (/^2nd platoon command$/i.test(squadName)) return `2nd Platoon Command - ${company}`;
+    return squadMappings.squadToAssignmentKey[squadName] ?? squadName;
+}
+
 function resolveRoleIdForAssignment(roleMappings: IRoleMappings, assignmentKey: string): string | null {
     const mapped = roleMappings.assignments[assignmentKey];
     if (!mapped) return null;
@@ -1173,11 +1313,12 @@ async function buildSquadEmojiTitleMap(
     guild: Guild,
     roleMappings: IRoleMappings,
     guildEmojis?: Collection<string, GuildEmoji>,
+    region: OpRegion | null = null,
 ): Promise<Map<string, string>> {
     const map = new Map<string, string>();
 
-    for (const squadName of squadMappings.squadOrder) {
-        const assignmentKey = squadMappings.squadToAssignmentKey[squadName] ?? squadName;
+    for (const squadName of allSquadNames()) {
+        const assignmentKey = assignmentKeyForSquadEmoji(squadName, region);
         const roleId = resolveRoleIdForAssignment(roleMappings, assignmentKey);
         if (roleId) {
             const prefix = await formatRolePrefix(guild, roleId);
@@ -1265,10 +1406,12 @@ async function buildOpEmbed(
         return embed;
     }
 
+    const region = (calendarEvent ? resolveOpRegion(calendarEvent) : null) ?? postContext?.region ?? null;
     const squadMembers = new Map<string, string[]>();
-    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings, guildEmojis);
+    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings, guildEmojis, region);
+    const squadOrder = squadOrderForRegion(region);
 
-    for (const squadName of squadMappings.squadOrder) {
+    for (const squadName of squadOrder) {
         squadMembers.set(squadName, []);
     }
 
@@ -1283,14 +1426,14 @@ async function buildOpEmbed(
         squadMembers.get(squadName)!.push(`> ${displayName}`);
     }
 
-    const displayedSquads = new Set<string>(squadMappings.squadOrder);
+    const displayedSquads = new Set<string>(squadOrder);
     for (const [squadName] of squadMembers) {
         displayedSquads.add(squadName);
     }
 
     const orderedSquads = [
-        ...squadMappings.squadOrder,
-        ...Array.from(displayedSquads).filter((name) => !squadMappings.squadOrder.includes(name)),
+        ...squadOrder,
+        ...Array.from(displayedSquads).filter((name) => !squadOrder.includes(name)),
     ];
 
     for (const squadName of orderedSquads) {
@@ -1375,10 +1518,12 @@ async function buildSignupRosterExportEmbed(
     }
 
     const rosterData = await resolveSignupRosterData(guild, entries);
+    const region = resolveOpRegion(calendarEvent);
     const squadMembers = new Map<string, string[]>();
-    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings, guildEmojis);
+    const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings, guildEmojis, region);
+    const squadOrder = squadOrderForRegion(region);
 
-    for (const squadName of squadMappings.squadOrder) {
+    for (const squadName of squadOrder) {
         squadMembers.set(squadName, []);
     }
 
@@ -1392,14 +1537,14 @@ async function buildSignupRosterExportEmbed(
         squadMembers.get(squadName)!.push(`> ${displayName}`);
     }
 
-    const displayedSquads = new Set<string>(squadMappings.squadOrder);
+    const displayedSquads = new Set<string>(squadOrder);
     for (const [squadName] of squadMembers) {
         displayedSquads.add(squadName);
     }
 
     const orderedSquads = [
-        ...squadMappings.squadOrder,
-        ...Array.from(displayedSquads).filter((name) => !squadMappings.squadOrder.includes(name)),
+        ...squadOrder,
+        ...Array.from(displayedSquads).filter((name) => !squadOrder.includes(name)),
     ];
 
     for (const squadName of orderedSquads) {
@@ -1447,7 +1592,10 @@ async function postSignupRosterExportIfNeeded(
 
     let announcementUrl: string | null = null;
     if (announcementMessageId) {
-        const announcementsChannelId = resolveAnnouncementsChannelId(config);
+        const announcementsChannelId = announcementsChannelIdForRegion(
+            config,
+            resolveOpRegion(calendarEvent),
+        );
         if (announcementsChannelId) {
             announcementUrl = messageUrl(guild.id, announcementsChannelId, announcementMessageId);
         }
@@ -1699,11 +1847,27 @@ export type PostOpResult =
     | { status: "no_event" }
     | { status: "no_channel" };
 
+function firstMappedRoleId(
+    map: Record<string, string | string[]> | undefined,
+    key: string,
+): string | null {
+    if (!map) return null;
+    const mapped = map[key];
+    if (!mapped) return null;
+    if (Array.isArray(mapped)) return mapped[0] ?? null;
+    return mapped;
+}
+
 function buildSignupAnnouncementPingPayload(
     config: IConfig,
     kind: OpPostKind,
+    region: OpRegion | null,
 ): { content?: string; allowedMentions?: { roles: string[] } } {
-    const roleIds = config.operations.signupAnnouncementPingRoleIds[kind] ?? [];
+    const companyRoleId =
+        kind === "gamenight" ? null : firstMappedRoleId(config.roleMappings.timezones, region ?? "");
+    const roleIds = companyRoleId
+        ? [companyRoleId]
+        : (config.operations.signupAnnouncementPingRoleIds[kind] ?? []);
     if (roleIds.length === 0) return {};
     return {
         content: roleIds.map((id) => `<@&${id}>`).join(" "),
@@ -1735,7 +1899,7 @@ async function sendOpSignupMessage(
         config.operations.defaultOpImageUrl,
     );
     const components = buildSignupComponents(Date.now() < expiresAt, postContext.loaEnabled);
-    const pingPayload = buildSignupAnnouncementPingPayload(config, postContext.kind);
+    const pingPayload = buildSignupAnnouncementPingPayload(config, postContext.kind, postContext.region ?? null);
 
     const message = await channel.send({
         ...pingPayload,
@@ -1930,8 +2094,9 @@ export async function postMainOpToChannel(
     config: IConfig,
     source: "command" | "schedule" = "schedule",
     requestedBy?: { id: string; tag: string },
+    eventOverride?: OpEventSnapshot | null,
 ): Promise<PostOpResult> {
-    const event = await getUpcomingMainOpEvent();
+    const event = eventOverride === undefined ? await getUpcomingMainOpEvent() : eventOverride;
     if (!event) {
         return { status: "no_event" };
     }
@@ -2014,7 +2179,19 @@ export async function handleMainOp(
     }
 
     try {
-        const channelId = resolveAnnouncementsChannelId(config);
+        const regionChoice = interaction.options.getString("region");
+        const region = regionChoice === "EU" || regionChoice === "NA" ? regionChoice : null;
+        const event = await selectMainOpForManualPost(region);
+        if (!event) {
+            await interaction.editReply(
+                region
+                    ? `No upcoming main or campaign operation found for ${region}.`
+                    : "No upcoming main or campaign operation found in the calendar.",
+            );
+            return;
+        }
+
+        const channelId = resolveAnnouncementsChannelId(config, resolveOpRegion(event));
         if (!channelId) {
             await interaction.editReply("Announcements channel is not configured.");
             return;
@@ -2029,7 +2206,7 @@ export async function handleMainOp(
         const result = await postMainOpToChannel(channel, signupStore, config, "command", {
             id: interaction.user.id,
             tag: interaction.user.tag,
-        });
+        }, event);
 
         if (result.status === "no_event") {
             await interaction.editReply("No upcoming main or campaign operation found in the calendar.");
@@ -2044,7 +2221,9 @@ export async function handleMainOp(
             return;
         }
 
-        await interaction.editReply(`Main op signup post created in <#${channel.id}>.`);
+        const regionLabel = resolveOpRegion(event);
+        const where = regionLabel ? `${regionLabel} ` : "";
+        await interaction.editReply(`${where}main op signup post created in <#${channel.id}>.`);
     } catch (err) {
         Logger.logError("MainOp", err);
         await interaction.editReply("Failed to create main op signup message.");
@@ -2065,7 +2244,13 @@ export async function handleFunOp(
     }
 
     try {
-        const channelId = resolveAnnouncementsChannelId(config);
+        const event = await getUpcomingFunOpEvent();
+        if (!event) {
+            await interaction.editReply("No upcoming fun operation found in the calendar.");
+            return;
+        }
+
+        const channelId = resolveAnnouncementsChannelId(config, resolveOpRegion(event));
         if (!channelId) {
             await interaction.editReply("Announcements channel is not configured.");
             return;
@@ -2158,6 +2343,36 @@ async function memberHasBdcRole(interaction: ButtonInteraction | ModalSubmitInte
     return roles.cache.has(bdcRoleId);
 }
 
+async function ensureMatchingCompanyRole(
+    guild: Guild,
+    userId: string,
+    config: IConfig,
+    region: OpRegion | null,
+    memberTimezone: string | null | undefined,
+): Promise<string | null> {
+    if (!region || memberTimezone !== region) return null;
+    const addId = firstMappedRoleId(config.roleMappings.timezones, region);
+    if (!addId) return null;
+    const other: OpRegion = region === "EU" ? "NA" : "EU";
+    const removeId = firstMappedRoleId(config.roleMappings.timezones, other);
+    try {
+        const member = await guild.members.fetch(userId);
+        let changed = false;
+        if (!member.roles.cache.has(addId)) {
+            await member.roles.add(addId, `Signed up for ${region} operation`);
+            changed = true;
+        }
+        if (removeId && removeId !== addId && member.roles.cache.has(removeId)) {
+            await member.roles.remove(removeId, `Signed up for ${region} operation`);
+            changed = true;
+        }
+        return changed ? COMPANY_LABEL_BY_REGION[region] : null;
+    } catch (err) {
+        Logger.logError("MainOpSignupCompanyRole", err);
+        return null;
+    }
+}
+
 export async function handleMainOpSignup(
     interaction: ButtonInteraction,
     signupStore: SignupStore,
@@ -2226,8 +2441,18 @@ export async function handleMainOpSignup(
 
         await refreshSignupAnnouncementMessage(interaction.message, messageId, signupStore, guild, config);
 
+        const companyNote = await ensureMatchingCompanyRole(
+            guild,
+            interaction.user.id,
+            config,
+            postContext?.region ?? (calendarEvent ? resolveOpRegion(calendarEvent) : null),
+            dbUser.bd_servicerecord.Timezone,
+        );
+
         await interaction.editReply({
-            content: "You are signed up. The roster has been updated.",
+            content: companyNote
+                ? `You are signed up. The roster has been updated, and your ${companyNote} role is set.`
+                : "You are signed up. The roster has been updated.",
             components: buildEphemeralUnAttendComponents(messageId),
         });
     } catch (err) {
@@ -2561,25 +2786,11 @@ export async function finalizeEndedOpSignups(
 
         if (!guild || !config) continue;
 
-        const channelId = resolveAnnouncementsChannelId(config);
-        if (!channelId) continue;
-        const channel = await guild.channels.fetch(channelId).catch(() => null);
-        if (!(channel instanceof TextChannel)) continue;
-        const message = await channel.messages.fetch(messageId).catch(() => null);
-        if (!message) continue;
+        const found = await findAnnouncementMessage(guild, config, messageId, resolveOpRegion(op));
+        if (!found) continue;
 
-        const calendarEvent: OpEventSnapshot = {
-            id: op.id,
-            title: op.title,
-            description: op.description,
-            startUtc: op.startUtc,
-            endUtc: op.endUtc,
-            opType: op.opType,
-            zeusName: op.zeusName,
-            secondaryZeusName: op.secondaryZeusName,
-            opImageUrl: op.opImageUrl,
-        };
-        await lockMainOpMessage(message, signupStore ?? new Map(), guild, config, calendarEvent);
+        const calendarEvent: OpEventSnapshot = op;
+        await lockMainOpMessage(found.message, signupStore ?? new Map(), guild, config, calendarEvent);
         finalized++;
     }
 
@@ -2639,31 +2850,15 @@ export async function rehydrateSignupAnnouncementState(
 
     if (events.length === 0) return;
 
-    const channelId = resolveAnnouncementsChannelId(config);
-    if (!channelId) return;
-
-    const channel = await guild.channels.fetch(channelId).catch(() => null);
-    if (!(channel instanceof TextChannel)) return;
-
     let rehydrated = 0;
     for (const event of events) {
         const messageId = event.discordSignupMessageId?.trim();
         if (!messageId) continue;
 
-        const message = await channel.messages.fetch(messageId).catch(() => null);
-        if (!message) continue;
+        const found = await findAnnouncementMessage(guild, config, messageId, resolveOpRegion(event));
+        if (!found) continue;
 
-        const calendarEvent: OpEventSnapshot = {
-            id: event.id,
-            title: event.title,
-            description: event.description,
-            startUtc: event.startUtc,
-            endUtc: event.endUtc,
-            opType: event.opType,
-            zeusName: event.zeusName,
-            secondaryZeusName: event.secondaryZeusName,
-            opImageUrl: event.opImageUrl,
-        };
+        const calendarEvent: OpEventSnapshot = event;
 
         const postContext =
             event.opType === OpType.FUN_OPERATION
@@ -2677,10 +2872,10 @@ export async function rehydrateSignupAnnouncementState(
         await resolveSignupEntries(messageId, postContext, signupStore);
 
         if (Date.now() >= expiresAt) {
-            await lockMainOpMessage(message, signupStore, guild, config, calendarEvent);
+            await lockMainOpMessage(found.message, signupStore, guild, config, calendarEvent);
         } else {
-            scheduleMainOpLock(message, expiresAt, signupStore, guild, config, calendarEvent);
-            await refreshSignupAnnouncementMessage(message, messageId, signupStore, guild, config).catch(
+            scheduleMainOpLock(found.message, expiresAt, signupStore, guild, config, calendarEvent);
+            await refreshSignupAnnouncementMessage(found.message, messageId, signupStore, guild, config).catch(
                 () => undefined,
             );
         }
@@ -2727,16 +2922,15 @@ export async function clearOpSignupsForEvent(
     if (messageId) {
         signupStore.set(messageId, []);
 
-        const channelId = resolveAnnouncementsChannelId(config);
-        if (channelId) {
-            const channel = await guild.channels.fetch(channelId).catch(() => null);
-            if (channel instanceof TextChannel) {
-                const message = await channel.messages.fetch(messageId).catch(() => null);
-                if (message) {
-                    await refreshSignupAnnouncementMessage(message, messageId, signupStore, guild, config);
-                    messageRefreshed = true;
-                }
-            }
+        const found = await findAnnouncementMessage(
+            guild,
+            config,
+            messageId,
+            event ? resolveOpRegion(event) : null,
+        );
+        if (found) {
+            await refreshSignupAnnouncementMessage(found.message, messageId, signupStore, guild, config);
+            messageRefreshed = true;
         }
     }
 
@@ -2821,40 +3015,24 @@ export async function resetSignupAnnouncementForEvent(
     const postContext = (await ensurePostContextForMessage(messageId)) ?? postContextFromMainEvent(event!);
     signupPostContextStore.set(messageId, { ...postContext, signupClosesAt: expiresAt });
 
-    const channelId = resolveAnnouncementsChannelId(config);
     let announcementReset = false;
     let signupsReopened = false;
 
-    if (channelId) {
-        const channel = await guild.channels.fetch(channelId).catch(() => null);
-        if (channel instanceof TextChannel) {
-            const message = await channel.messages.fetch(messageId).catch(() => null);
-            if (message) {
-                const calendarEvent: OpEventSnapshot = {
-                    id: event!.id,
-                    title: event!.title,
-                    description: event!.description,
-                    startUtc: event!.startUtc,
-                    endUtc: event!.endUtc,
-                    opType: event!.opType,
-                    zeusName: event!.zeusName,
-                    secondaryZeusName: event!.secondaryZeusName,
-                    opImageUrl: event!.opImageUrl,
-                };
-                scheduleMainOpLock(message, expiresAt, signupStore, guild, config, calendarEvent);
-                await refreshSignupAnnouncementMessage(message, messageId, signupStore, guild, config);
-                announcementReset = true;
-                signupsReopened = Date.now() < expiresAt;
-            } else {
-                await prisma.bd_op_event.update({
-                    where: { id: opEventId },
-                    data: { discordSignupMessageId: null },
-                });
-                opEventPostedMessageStore.delete(opEventId);
-                mainOpSignupExpiryStore.delete(messageId);
-                signupPostContextStore.delete(messageId);
-            }
-        }
+    const found = await findAnnouncementMessage(guild, config, messageId, resolveOpRegion(event!));
+    if (found) {
+        const calendarEvent: OpEventSnapshot = event!;
+        scheduleMainOpLock(found.message, expiresAt, signupStore, guild, config, calendarEvent);
+        await refreshSignupAnnouncementMessage(found.message, messageId, signupStore, guild, config);
+        announcementReset = true;
+        signupsReopened = Date.now() < expiresAt;
+    } else {
+        await prisma.bd_op_event.update({
+            where: { id: opEventId },
+            data: { discordSignupMessageId: null },
+        });
+        opEventPostedMessageStore.delete(opEventId);
+        mainOpSignupExpiryStore.delete(messageId);
+        signupPostContextStore.delete(messageId);
     }
 
     Logger.logEvent("MainOp", "Reset signup announcement", {
@@ -2981,8 +3159,8 @@ export async function handleCheckNextMainPost(
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     try {
-        const nextPostTime = await getNextScheduledMainOpPostTime(new Date(), config);
-        const event = await getUpcomingMainOpEvent();
+        const next = await getNextScheduledMainOpPost(new Date(), config);
+        const event = next?.event ?? (await getUpcomingMainOpEvent());
         if (!event) {
             await interaction.editReply("No upcoming main or campaign operation found in the calendar.");
             return;
@@ -2990,11 +3168,13 @@ export async function handleCheckNextMainPost(
 
         const leadHours = config.operations.scheduledMainOpPostLeadHours;
         const postTarget = getMainOpScheduledPostTarget(event, config);
+        const region = resolveOpRegion(event);
+        const regionLabel = region ? ` (${region} — ${COMPANY_LABEL_BY_REGION[region]})` : "";
 
-        if (!nextPostTime) {
+        if (!next) {
             await interaction.editReply(
                 [
-                    `The scheduled post window for **${event.title}** has already passed.`,
+                    `The scheduled post window for **${event.title}**${regionLabel} has already passed.`,
                     `• Post date (Eastern): **${formatEasternDateTime(postTarget)}**`,
                     `• Op starts (Eastern): **${formatEasternDateTime(event.startUtc)}**`,
                     `Autopost only runs on that specific Eastern calendar date — not on other days with the same weekday.`,
@@ -3004,8 +3184,9 @@ export async function handleCheckNextMainPost(
             return;
         }
 
+        const nextPostTime = next.at;
         const ts = Math.floor(nextPostTime.getTime() / 1000);
-        const opLabel = ` for **${event.title}**`;
+        const opLabel = ` for **${event.title}**${regionLabel}`;
 
         const lines = [
             `Next scheduled main op signup post${opLabel}:`,

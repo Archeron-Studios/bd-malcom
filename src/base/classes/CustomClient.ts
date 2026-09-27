@@ -24,9 +24,7 @@ import {
     postMainOpToChannel,
     getNextScheduledMainOpPostTime,
     formatEasternDateTime,
-    shouldRunScheduledMainOpPostNow,
-    getMainOpScheduledPostTarget,
-    getUpcomingMainOpEvent,
+    listDueScheduledMainOpEvents,
     handleCheckNextMainPost,
     MAX_SET_TIMEOUT_MS,
     handleClearSignups,
@@ -35,6 +33,7 @@ import {
     rehydrateSignupAnnouncementState,
     type SignupEntry,
 } from "../commands/handlers/mainOpCommand.js";
+import { announcementsChannelIdForRegion, resolveOpRegion } from "../lib/opRegion.js";
 import { Logger } from "./Logger.js";
 
 export default class CustomClient extends Client implements ICustomClient {
@@ -931,41 +930,46 @@ export default class CustomClient extends Client implements ICustomClient {
 
     private async postScheduledMainOp(): Promise<void> {
         try {
-            const event = await getUpcomingMainOpEvent();
-            if (!event) {
-                console.log("[MainOpScheduler] No upcoming main/campaign op to post.");
+            const due = await listDueScheduledMainOpEvents(new Date(), this.config);
+            if (due.length === 0) {
+                console.log("[MainOpScheduler] No main/campaign op is due for a signup post.");
                 return;
             }
 
-            if (!shouldRunScheduledMainOpPostNow(event, new Date(), this.config)) {
-                const target = getMainOpScheduledPostTarget(event, this.config);
-                console.log(
-                    `[MainOpScheduler] Skipping scheduled post — today is not the post date for "${event.title}" (post date: ${formatEasternDateTime(target)}).`,
+            for (const event of due) {
+                const region = resolveOpRegion(event);
+                const channelId = announcementsChannelIdForRegion(this.config, region);
+                const announcementsChannel = channelId
+                    ? await this.getChannelById(channelId, region ? `${region} announcements` : "Announcements")
+                    : null;
+                if (!announcementsChannel) {
+                    console.warn(
+                        `[MainOpScheduler] Could not resolve announcements channel for "${event.title}". Skipping this scheduled post.`,
+                    );
+                    continue;
+                }
+
+                const result = await postMainOpToChannel(
+                    announcementsChannel,
+                    this.mainOpSignupStore,
+                    this.config,
+                    "schedule",
+                    undefined,
+                    event,
                 );
-                return;
-            }
 
-            const announcementsChannel = await this.getAnnouncementsChannel();
-            if (!announcementsChannel) {
-                console.warn("[MainOpScheduler] Could not resolve announcements channel. Skipping this scheduled post.");
-                return;
-            }
-
-            const result = await postMainOpToChannel(
-                announcementsChannel,
-                this.mainOpSignupStore,
-                this.config,
-                "schedule",
-            );
-
-            if (result.status === "posted") {
-                console.log(`[MainOpScheduler] Main op signup posted to #${announcementsChannel.name}.`);
-            } else if (result.status === "already_posted") {
-                console.log(
-                    `[MainOpScheduler] Signup post already exists (${result.messageUrl}); waiting until this op starts before scheduling the next.`,
-                );
-            } else if (result.status === "no_event") {
-                console.log("[MainOpScheduler] No upcoming main/campaign op to post.");
+                const regionLabel = region ? `${region} ` : "";
+                if (result.status === "posted") {
+                    console.log(
+                        `[MainOpScheduler] ${regionLabel}main op signup posted to #${announcementsChannel.name} (${event.title}).`,
+                    );
+                } else if (result.status === "already_posted") {
+                    console.log(
+                        `[MainOpScheduler] Signup post already exists for "${event.title}" (${result.messageUrl}).`,
+                    );
+                } else if (result.status === "no_event") {
+                    console.log("[MainOpScheduler] No upcoming main/campaign op to post.");
+                }
             }
         } catch (err) {
             console.error("[MainOpScheduler] Failed to post scheduled main op signup:", err);

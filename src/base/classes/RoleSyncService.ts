@@ -5,6 +5,25 @@ import { buildDesiredNickname, nicknamesAreEqual } from "../lib/nicknameFormat.j
 import prisma from "./Database.js";
 import { Logger } from "./Logger.js";
 
+/**
+ * Shared website assignments have separate Alpha (NA) and Bravo (EU) Discord roles.
+ * Explicit keys such as `Unslotted - Bravo` are left as written.
+ */
+function companyScopedAssignmentKey(
+    assignment: string | null,
+    timezone: "EU" | "NA",
+): string | null {
+    if (!assignment?.trim()) return null;
+    const key = assignment.trim();
+    const lower = key.toLowerCase();
+    const company = timezone === "EU" ? "Bravo" : "Alpha";
+    if (lower === "unslotted") return `Unslotted - ${company}`;
+    if (lower === "reserve" || lower === "reserves") return `Reserves - ${company}`;
+    if (lower === "1st platoon command") return `1st Platoon Command - ${company}`;
+    if (lower === "2nd platoon command") return `2nd Platoon Command - ${company}`;
+    return key;
+}
+
 /** What to apply during a member sync run. */
 export type MemberSyncMode = "full" | "roles" | "nicknames";
 
@@ -140,6 +159,8 @@ export class RoleSyncService {
             this.mappings.mos,
             this.mappings.trainedMOS,
             this.mappings.sshops,
+            this.mappings.timezones ?? {},
+            this.mappings.websiteRoles ?? {},
         ];
 
         for (const roleId of this.mappings.defaultRoles ?? []) {
@@ -194,6 +215,7 @@ export class RoleSyncService {
                 Rank: true,
                 MOS: true,
                 trainedMOS: true,
+                Timezone: true,
                 User: {
                     select: {
                         role: true,
@@ -437,6 +459,7 @@ export class RoleSyncService {
             Rank: string | null;
             MOS: string | null;
             trainedMOS: string[];
+            Timezone: "EU" | "NA";
             User: {
                 role: string[];
                 name: string | null;
@@ -450,8 +473,8 @@ export class RoleSyncService {
 
         if (mode !== "nicknames") {
             const desiredRoleIds = new Set<string>();
-            const addFromMapping = (map: Record<string, string | string[]>, key: string | null | undefined) => {
-                if (!key) return;
+            const addFromMapping = (map: Record<string, string | string[]> | undefined, key: string | null | undefined) => {
+                if (!key || !map) return;
                 const value = map[key];
                 if (!value) return;
                 const roleIds = Array.isArray(value) ? value : [value];
@@ -468,9 +491,15 @@ export class RoleSyncService {
                 }
             }
 
-            addFromMapping(this.mappings.assignments, record.Assignment);
+            const scopedAssignment = companyScopedAssignmentKey(record.Assignment, record.Timezone);
+            if (scopedAssignment && this.mappings.assignments?.[scopedAssignment]) {
+                addFromMapping(this.mappings.assignments, scopedAssignment);
+            } else {
+                addFromMapping(this.mappings.assignments, record.Assignment);
+            }
             addFromMapping(this.mappings.ranks, record.Rank);
             addFromMapping(this.mappings.mos, record.MOS);
+            addFromMapping(this.mappings.timezones, record.Timezone);
 
             for (const trained of record.trainedMOS) {
                 addFromMapping(this.mappings.trainedMOS, trained);
@@ -479,6 +508,7 @@ export class RoleSyncService {
             const userRoles = record.User?.role ?? [];
             for (const appRole of userRoles) {
                 addFromMapping(this.mappings.sshops, appRole);
+                addFromMapping(this.mappings.websiteRoles, appRole);
             }
 
             const managed = this.managedRoleIds;

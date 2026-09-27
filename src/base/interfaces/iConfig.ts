@@ -24,6 +24,16 @@ export interface IRoleMappings {
      * Maps staff shop values (e.g. "S1", "S2") to one or more Discord role IDs
      */
     sshops: Record<string, string | string[]>;
+    /**
+     * Member timezone (`EU` / `NA`) → company Discord role.
+     * NA is Alpha Company; EU is Bravo Company. Role sync swaps these on timezone change.
+     */
+    timezones?: Record<string, string | string[]>;
+    /**
+     * Website `User.role` values → Discord role IDs.
+     * `MEMBER` (BD Member on the site) grants the Black Dagger role.
+     */
+    websiteRoles?: Record<string, string | string[]>;
 }
 
 /** Nickname formatting during member sync (see `data/botSettings.json`). */
@@ -112,6 +122,10 @@ export interface IBotSettings {
         s5: string;
         mainop: string;
         announcements: string;
+        /** Optional. Empty posts EU ops in `announcements`. */
+        announcementsEu: string;
+        /** Optional. Empty posts NA ops in `announcements`. */
+        announcementsNa: string;
         loa: string;
         logs: string;
     };
@@ -159,6 +173,8 @@ export interface IConfig {
         s5: string;
         mainop: string;
         announcements: string;
+        announcementsEu: string;
+        announcementsNa: string;
         loa: string;
         logs: string;
     };

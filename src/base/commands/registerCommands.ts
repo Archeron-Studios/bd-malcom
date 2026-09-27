@@ -85,7 +85,16 @@ function buildCommands(config: IConfig): JsonCommand[] {
     commands.push(
         new SlashCommandBuilder()
             .setName("mainop")
-            .setDescription("Create a main operation signup embed"),
+            .setDescription("Create a main operation signup embed")
+            .addStringOption((option) =>
+                option
+                    .setName("region")
+                    .setDescription("NA (Alpha Company) or EU (Bravo Company). Tags an untagged op.")
+                    .addChoices(
+                        { name: "NA — Alpha Company", value: "NA" },
+                        { name: "EU — Bravo Company", value: "EU" },
+                    ),
+            ),
         new SlashCommandBuilder()
             .setName("funop")
             .setDescription("Create a fun operation signup embed from the calendar"),

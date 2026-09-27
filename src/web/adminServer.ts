@@ -538,6 +538,8 @@ export function startAdminServer(client: CustomClient): void {
                             mos: {},
                             trainedMOS: {},
                             sshops: {},
+                            timezones: {},
+                            websiteRoles: {},
                         },
                     });
                     return;

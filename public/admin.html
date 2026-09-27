@@ -366,9 +366,16 @@
             <div><label for="ch_s5">S5</label><input type="text" id="ch_s5" data-ch="s5" /></div>
             <div><label for="ch_mainop">Main op (legacy)</label><input type="text" id="ch_mainop" data-ch="mainop" /></div>
             <div><label for="ch_announcements">Announcements (signup posts)</label><input type="text" id="ch_announcements" data-ch="announcements" /></div>
+            <div><label for="ch_announcements_eu">EU announcements (optional)</label><input type="text" id="ch_announcements_eu" data-ch="announcementsEu" /></div>
+            <div><label for="ch_announcements_na">NA announcements (optional)</label><input type="text" id="ch_announcements_na" data-ch="announcementsNa" /></div>
             <div><label for="ch_loa">LOA</label><input type="text" id="ch_loa" data-ch="loa" /></div>
             <div><label for="ch_logs">Logs channel</label><input type="text" id="ch_logs" data-ch="logs" /></div>
           </div>
+          <p class="hint">
+            Leave EU and NA announcement channels empty to post both regions in Announcements.
+            An op tagged NA pings Alpha Company; EU pings Bravo Company.
+            Ops with no region keep the main ping list. Tag one with <code>/mainop</code> region EU or NA, or set the calendar <code>timezone</code> / server name to EU or NA.
+          </p>
         </div>
       </details>
 
@@ -415,8 +422,8 @@
           </div>
           <div class="row cols-2">
             <div>
-              <label for="signupAnnouncementPingRoleIdsMain">Main / campaign op ping roles</label>
-              <textarea id="signupAnnouncementPingRoleIdsMain" placeholder="Role IDs for main &amp; campaign signup posts"></textarea>
+              <label for="signupAnnouncementPingRoleIdsMain">Main / campaign op ping roles (no region)</label>
+              <textarea id="signupAnnouncementPingRoleIdsMain" placeholder="Fallback when the op is not tagged EU or NA"></textarea>
             </div>
             <div>
               <label for="signupAnnouncementPingRoleIdsFun">Fun op ping roles</label>
@@ -938,7 +945,7 @@
     function fillForm(data) {
       $('helloChannelId').value = data.helloChannelId || '';
       $('pboUploadDir').value = data.pboUploadDir || '';
-      ['s1','s2','s3','s4','s5','mainop','announcements','loa','logs'].forEach((k) => {
+      ['s1','s2','s3','s4','s5','mainop','announcements','announcementsEu','announcementsNa','loa','logs'].forEach((k) => {
         const el = document.querySelector('[data-ch="' + k + '"]');
         if (el) el.value = (data.channels && data.channels[k]) || '';
       });
@@ -1055,6 +1062,8 @@
           s5: $('ch_s5').value.trim(),
           mainop: $('ch_mainop').value.trim(),
           announcements: $('ch_announcements').value.trim(),
+          announcementsEu: $('ch_announcements_eu') ? $('ch_announcements_eu').value.trim() : '',
+          announcementsNa: $('ch_announcements_na') ? $('ch_announcements_na').value.trim() : '',
           loa: $('ch_loa').value.trim(),
           logs: $('ch_logs').value.trim(),
         },
@@ -1297,13 +1306,15 @@
     $('logAuto').addEventListener('change', scheduleLogAuto);
     $('logAutoSec').addEventListener('change', scheduleLogAuto);
 
-    const ROLE_MAP_SECTIONS = ['assignments', 'ranks', 'mos', 'trainedMOS', 'sshops'];
+    const ROLE_MAP_SECTIONS = ['assignments', 'ranks', 'mos', 'trainedMOS', 'sshops', 'timezones', 'websiteRoles'];
     const ROLE_SECTION_LABELS = {
       assignments: 'Assignments',
       ranks: 'Ranks',
       mos: 'MOS',
       trainedMOS: 'Trained MOS',
       sshops: 'Staff shops',
+      timezones: 'Timezone company roles (NA = Alpha, EU = Bravo)',
+      websiteRoles: 'Website roles (MEMBER = Black Dagger)',
     };
 
     function valueToIdsString(v) {
@@ -1342,6 +1353,8 @@
         mos: {},
         trainedMOS: {},
         sshops: {},
+        timezones: {},
+        websiteRoles: {},
       };
       for (const sec of ROLE_MAP_SECTIONS) {
         const tbody = $('rolesMapBody_' + sec);
@@ -1535,6 +1548,8 @@
       mos: {},
       trainedMOS: {},
       sshops: {},
+      timezones: {},
+      websiteRoles: {},
     };
 
     $('btnRolesLoad').addEventListener('click', async () => {

@@ -335,6 +335,8 @@ model bd_op_event {
   discordSignupMessageId                 String?
   discordLoaBoardMessageId               String?
   signupRosterExportedAt                 DateTime?          @db.Timestamptz(6)
+  /** NA posts ping Alpha Company; EU posts ping Bravo Company. Null keeps the legacy shared announcement. */
+  timezone                               MemberTimezone?
   tourId                                 String?
   category                               OpEventCategory    @default(ARMA_OP)
   bd_op_attendance                       bd_op_attendance[]
@@ -475,6 +477,7 @@ model bd_servicerecord {
   available_sat       Boolean?  @default(false)
   last_updated        DateTime  @default(now()) @db.Timestamptz(6)
   lastOpAttended      DateTime?
+  Timezone            MemberTimezone @default(NA)
   Account             Account   @relation(fields: [DiscordID], references: [providerAccountId], onDelete: Cascade)
   User                User      @relation(fields: [id], references: [id], onDelete: Cascade)
 }
@@ -562,6 +565,11 @@ enum OpEventCategory {
   MEETING
   TRAINING
   OTHER
+}
+
+enum MemberTimezone {
+  NA
+  EU
 }
 
 enum OpType {

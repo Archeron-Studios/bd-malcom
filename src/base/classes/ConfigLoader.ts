@@ -45,6 +45,8 @@ function defaultBotSettingsFromEnv(): IBotSettings {
             s5: process.env.CHANNEL_S5 ?? '',
             mainop: process.env.CHANNEL_MAINOP ?? '',
             announcements: process.env.CHANNEL_ANNOUNCEMENTS ?? '',
+            announcementsEu: process.env.CHANNEL_ANNOUNCEMENTS_EU ?? '',
+            announcementsNa: process.env.CHANNEL_ANNOUNCEMENTS_NA ?? '',
             loa: process.env.CHANNEL_LOA ?? '',
             logs: process.env.CHANNEL_LOGS ?? '',
         },
@@ -75,7 +77,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function emptyRoleMappings(): IRoleMappings {
-    return { assignments: {}, ranks: {}, mos: {}, trainedMOS: {}, sshops: {} };
+    return { assignments: {}, ranks: {}, mos: {}, trainedMOS: {}, sshops: {}, timezones: {}, websiteRoles: {} };
 }
 
 function normalizeMappingValue(v: unknown): string | string[] | null {
@@ -120,6 +122,8 @@ function parseRoleMappingsJson(raw: unknown): IRoleMappings {
     const mos = parseRecordMap(raw.mos ?? {}, 'mos');
     const trainedMOS = parseRecordMap(raw.trainedMOS ?? {}, 'trainedMOS');
     const sshops = parseRecordMap(raw.sshops ?? {}, 'sshops');
+    const timezones = parseRecordMap(raw.timezones ?? {}, 'timezones');
+    const websiteRoles = parseRecordMap(raw.websiteRoles ?? {}, 'websiteRoles');
 
     let defaultRoles: string[] = [];
     if (raw.defaultRoles !== undefined) {
@@ -138,6 +142,8 @@ function parseRoleMappingsJson(raw: unknown): IRoleMappings {
         mos,
         trainedMOS,
         sshops,
+        timezones,
+        websiteRoles,
     };
     if (defaultRoles.length > 0) {
         result.defaultRoles = defaultRoles;
@@ -322,6 +328,8 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
             s5: str('s5', ch),
             mainop: str('mainop', ch),
             announcements: str('announcements', ch),
+            announcementsEu: str('announcementsEu', ch),
+            announcementsNa: str('announcementsNa', ch),
             loa: str('loa', ch),
             logs: str('logs', ch),
         },
