@@ -22,8 +22,7 @@ function runBuild() {
   console.log("Running prisma generate...");
   execSync("npm run prisma:generate", { stdio: "inherit", cwd: __dirname });
 
-  console.log("Applying database migrations...");
-  execSync("npm run migrate:deploy", { stdio: "inherit", cwd: __dirname });
+  // Database migrations are owned by bd-web; the bot never runs migrate.
 
   console.log("Building...");
   execSync("npm run build", { stdio: "inherit", cwd: __dirname, shell: true });

@@ -11,7 +11,6 @@
     "build": "npm run prisma:generate && npm run clean && tsc --build",
     "start": "npm run clean && npm run build && node dist/index.js",
     "startNoClean": "npm run build && node dist/index.js",
-    "migrate:deploy": "node scripts/prisma-with-direct-url.mjs migrate deploy",
     "prisma:generate": "node scripts/prisma-with-direct-url.mjs generate",
     "service:install": "node service-install.cjs",
     "service:uninstall": "node service-uninstall.cjs",
