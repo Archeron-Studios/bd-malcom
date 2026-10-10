@@ -39,6 +39,7 @@ Uploads a `.pbo` file to the chosen Arma 3 server.
 - The bot downloads the attachment from Discord, then uploads it to the panel in 2 MB chunks with a sha256 checksum
 - The reply shows progress about every 10%
 - A mission with the same file name on that server is replaced
+- If the upload fails after it started, the bot asks the panel once to cancel it and delete the partial file (older agents remove it after 30 minutes instead); the user always sees the original error
 - The panel's activity log credits the Discord user (`X-Uploaded-By`)
 
 ## Configuration

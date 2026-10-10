@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Logger } from "../classes/Logger.js";
 
 export interface ArcheronInstance {
     id: string;
@@ -27,6 +28,7 @@ export class ArcheronApiError extends Error {
 const DEFAULT_TIMEOUT_MS = 15_000;
 const CHUNK_TIMEOUT_MS = 60_000;
 const COMPLETE_TIMEOUT_MS = 60_000;
+const CANCEL_TIMEOUT_MS = 15_000;
 const MAX_CHUNK_BYTES = 2 * 1024 * 1024;
 const INSTANCE_CACHE_TTL_MS = 60_000;
 const MAX_RATE_LIMIT_RETRIES = 3;
@@ -83,6 +85,7 @@ interface RequestOptions {
     contentType?: string;
     uploadedBy?: string;
     timeoutMs?: number;
+    retryRateLimit?: boolean;
 }
 
 async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
@@ -118,12 +121,13 @@ async function request<T>(method: string, path: string, options: RequestOptions 
             throw new ArcheronApiError(`Couldn't reach the Archeron panel${cause}.`, 0, "network_error");
         }
 
-        if (res.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
+        if (res.status === 429 && options.retryRateLimit !== false && attempt < MAX_RATE_LIMIT_RETRIES) {
             await res.body?.cancel().catch(() => undefined);
             await sleep(retryAfterMs(res, attempt));
             continue;
         }
         if (!res.ok) throw await readApiError(res);
+        if (res.status === 204) return undefined as T;
         return (await res.json()) as T;
     }
 }
@@ -172,22 +176,53 @@ export async function uploadMission(
             : MAX_CHUNK_BYTES;
     const uploadPath = `${instancePath}/${encodeURIComponent(begin.uploadId)}`;
 
-    let offset = 0;
-    onProgress?.(0, bytes.length);
-    while (offset < bytes.length) {
-        const chunk = bytes.subarray(offset, offset + chunkSize);
-        await request<{ received: number }>("PUT", `${uploadPath}?offset=${offset}`, {
-            body: chunk,
-            contentType: "application/octet-stream",
-            uploadedBy,
-            timeoutMs: CHUNK_TIMEOUT_MS,
-        });
-        offset += chunk.length;
-        onProgress?.(offset, bytes.length);
-    }
+    try {
+        let offset = 0;
+        onProgress?.(0, bytes.length);
+        while (offset < bytes.length) {
+            const chunk = bytes.subarray(offset, offset + chunkSize);
+            await request<{ received: number }>("PUT", `${uploadPath}?offset=${offset}`, {
+                body: chunk,
+                contentType: "application/octet-stream",
+                uploadedBy,
+                timeoutMs: CHUNK_TIMEOUT_MS,
+            });
+            offset += chunk.length;
+            onProgress?.(offset, bytes.length);
+        }
 
-    return request<ArcheronUploadResult>("POST", `${uploadPath}/complete`, {
-        uploadedBy,
-        timeoutMs: COMPLETE_TIMEOUT_MS,
-    });
+        return await request<ArcheronUploadResult>("POST", `${uploadPath}/complete`, {
+            uploadedBy,
+            timeoutMs: COMPLETE_TIMEOUT_MS,
+        });
+    } catch (err) {
+        await cancelUpload(instanceId, begin.uploadId, uploadPath, uploadedBy);
+        throw err;
+    }
+}
+
+/** Best effort: never throws, so the caller always surfaces the original upload error. */
+async function cancelUpload(instanceId: string, uploadId: string, uploadPath: string, uploadedBy: string): Promise<void> {
+    try {
+        await request<void>("DELETE", uploadPath, {
+            uploadedBy,
+            timeoutMs: CANCEL_TIMEOUT_MS,
+            retryRateLimit: false,
+        });
+        Logger.logEvent("SendPBO", "Cancelled failed upload on the panel", { instanceId, uploadId });
+    } catch (err) {
+        if (err instanceof ArcheronApiError && err.status === 501) {
+            Logger.logEvent("SendPBO", "Agent can't cancel uploads; it removes the partial file after 30 minutes", {
+                instanceId,
+                uploadId,
+            });
+            return;
+        }
+        Logger.logEvent("SendPBO", "Failed to cancel upload on the panel (ignored)", {
+            instanceId,
+            uploadId,
+            error: err instanceof Error ? err.message : String(err),
+            ...(err instanceof ArcheronApiError ? { status: err.status, code: err.code } : {}),
+        });
+    }
 }
