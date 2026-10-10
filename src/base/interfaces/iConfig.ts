@@ -113,7 +113,6 @@ export interface IBotSettings {
      */
     roleAutoSyncIntervalMinutes: number;
     helloChannelId: string;
-    pboUploadDir: string;
     channels: {
         s1: string;
         s2: string;
@@ -132,6 +131,8 @@ export interface IBotSettings {
     permissions: {
         mainOpAdminRoleIds: string[];
         zeusRequiredRoleIds: string[];
+        /** Extra roles (on top of Zeus) allowed to use /uploadpbo, /sendpbo and its server list. */
+        pboUploadRoleIds: string[];
         /** Black Dagger Company member role — required to submit per-op LOA. */
         bdcMemberRoleId: string;
     };
@@ -163,7 +164,6 @@ export interface IConfig {
     guildId: string;
     roleAutoSyncIntervalMinutes: number;
     roleMappings: IRoleMappings;
-    pboUploadDir: string;
     // Channel IDs for different message types
     channels: {
         s1: string;
@@ -181,6 +181,8 @@ export interface IConfig {
     permissions: {
         mainOpAdminRoleIds: string[];
         zeusRequiredRoleIds: string[];
+        /** Extra roles (on top of Zeus) allowed to use /uploadpbo, /sendpbo and its server list. */
+        pboUploadRoleIds: string[];
         /** Black Dagger Company member role — required to submit per-op LOA. */
         bdcMemberRoleId: string;
     };

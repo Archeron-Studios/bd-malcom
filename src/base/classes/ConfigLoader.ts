@@ -36,7 +36,6 @@ function defaultBotSettingsFromEnv(): IBotSettings {
             Number.isFinite(envMin) ? envMin : 60,
         ),
         helloChannelId: process.env.HELLO_CHANNEL_ID ?? '489781584350674945',
-        pboUploadDir: process.env.PBO_UPLOAD_DIR ?? './temp/pbo_uploads',
         channels: {
             s1: process.env.CHANNEL_S1 ?? '',
             s2: process.env.CHANNEL_S2 ?? '',
@@ -53,6 +52,7 @@ function defaultBotSettingsFromEnv(): IBotSettings {
         permissions: {
             mainOpAdminRoleIds: parseCommaList(process.env.MAINOP_ADMIN_ROLE_IDS),
             zeusRequiredRoleIds: parseCommaList(process.env.ZEUS_REQUIRED_ROLE_IDS),
+            pboUploadRoleIds: [],
             bdcMemberRoleId: process.env.BDC_MEMBER_ROLE_ID ?? '',
         },
         features: {
@@ -319,7 +319,6 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
     return {
         roleAutoSyncIntervalMinutes,
         helloChannelId: typeof raw.helloChannelId === 'string' ? raw.helloChannelId : '',
-        pboUploadDir: typeof raw.pboUploadDir === 'string' ? raw.pboUploadDir : './temp/pbo_uploads',
         channels: {
             s1: str('s1', ch),
             s2: str('s2', ch),
@@ -336,6 +335,7 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
         permissions: {
             mainOpAdminRoleIds: mainOp.map((id) => id.trim()).filter((id) => id.length > 0),
             zeusRequiredRoleIds: zeus.map((id) => id.trim()).filter((id) => id.length > 0),
+            pboUploadRoleIds: parseRoleIdList(perm.pboUploadRoleIds),
             bdcMemberRoleId:
                 typeof perm.bdcMemberRoleId === 'string' ? perm.bdcMemberRoleId.trim() : '',
         },
@@ -417,11 +417,11 @@ export class ConfigLoader {
             guildId,
             roleAutoSyncIntervalMinutes: bot.roleAutoSyncIntervalMinutes,
             helloChannelId: bot.helloChannelId,
-            pboUploadDir: bot.pboUploadDir,
             channels: { ...bot.channels },
             permissions: {
                 mainOpAdminRoleIds: [...bot.permissions.mainOpAdminRoleIds],
                 zeusRequiredRoleIds: [...bot.permissions.zeusRequiredRoleIds],
+                pboUploadRoleIds: [...bot.permissions.pboUploadRoleIds],
                 bdcMemberRoleId: bot.permissions.bdcMemberRoleId,
             },
             features: {

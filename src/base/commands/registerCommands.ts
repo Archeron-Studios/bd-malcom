@@ -28,12 +28,19 @@ function buildCommands(config: IConfig): JsonCommand[] {
             .setDescription("Get instructions to upload a PBO file"),
         new SlashCommandBuilder()
             .setName("sendpbo")
-            .setDescription("Upload a PBO file to the server")
+            .setDescription("Upload a mission .pbo to an Arma 3 server")
             .addAttachmentOption(option =>
                 option
                     .setName("file")
                     .setDescription("The .pbo file to upload")
                     .setRequired(true)
+            )
+            .addStringOption(option =>
+                option
+                    .setName("server")
+                    .setDescription("Server to upload to (start typing to search)")
+                    .setRequired(true)
+                    .setAutocomplete(true)
             ),
         new SlashCommandBuilder()
             .setName("honeypot")

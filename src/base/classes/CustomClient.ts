@@ -5,7 +5,8 @@ import type { IConfig } from "../interfaces/iConfig.js";
 import { ConfigLoader } from "./ConfigLoader.js";
 import { RoleSyncService } from "./RoleSyncService.js";
 import { registerCommands } from "../commands/registerCommands.js";
-import { handleUploadPbo, handleSendPbo, handleUploadPboInfoButton } from "../commands/handlers/uploadPboCommand.js";
+import { handleUploadPbo, handleSendPbo, handleSendPboAutocomplete, handleUploadPboInfoButton } from "../commands/handlers/uploadPboCommand.js";
+import { archeronPanelUrl } from "../lib/archeronPanel.js";
 import { handleGetRoleId } from "../commands/handlers/getRoleIdCommand.js";
 import { handleForceMemberSync } from "../commands/handlers/forceSyncCommand.js";
 import { handleNameCheck } from "../commands/handlers/nameCheckCommand.js";
@@ -112,6 +113,17 @@ export default class CustomClient extends Client implements ICustomClient {
                     return;
                 }
 
+                if (interaction.isAutocomplete()) {
+                    if (interaction.commandName === "sendpbo") {
+                        if (!this.interactionMemberHasAnyRole(interaction, this.pboUploadAllowedRoleIds())) {
+                            await interaction.respond([]).catch(() => undefined);
+                            return;
+                        }
+                        await handleSendPboAutocomplete(interaction);
+                    }
+                    return;
+                }
+
                 if (!interaction.isChatInputCommand()) return;
 
             // Log the command execution
@@ -205,7 +217,7 @@ export default class CustomClient extends Client implements ICustomClient {
                     break;
                 }
                 case "uploadpbo":
-                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.pboUploadAllowedRoleIds()))) {
                         await interaction.reply({
                             content: "You do not have permission to use /uploadpbo.",
                             flags: MessageFlags.Ephemeral,
@@ -215,7 +227,7 @@ export default class CustomClient extends Client implements ICustomClient {
                     await handleUploadPbo(interaction);
                     break;
                 case "sendpbo":
-                    if (!(await this.memberHasAnyRequiredRole(interaction, this.config.permissions.zeusRequiredRoleIds))) {
+                    if (!(await this.memberHasAnyRequiredRole(interaction, this.pboUploadAllowedRoleIds()))) {
                         await interaction.reply({
                             content: "You do not have permission to use /sendpbo.",
                             flags: MessageFlags.Ephemeral,
@@ -413,6 +425,20 @@ export default class CustomClient extends Client implements ICustomClient {
             Logger.logError("PermissionCheck", err);
             return false;
         }
+    }
+
+    private pboUploadAllowedRoleIds(): string[] {
+        return [...new Set([...this.config.permissions.zeusRequiredRoleIds, ...this.config.permissions.pboUploadRoleIds])];
+    }
+
+    /** Uses the roles sent with the interaction, so it never waits on a member fetch (autocomplete has a 3s budget). */
+    private interactionMemberHasAnyRole(
+        interaction: import("discord.js").AutocompleteInteraction,
+        requiredRoleIds: string[]
+    ): boolean {
+        const roles = interaction.member?.roles;
+        if (!roles) return false;
+        return requiredRoleIds.some((roleId) => (Array.isArray(roles) ? roles.includes(roleId) : roles.cache.has(roleId)));
     }
 
     private truncateContent(content: string, maxLength: number = 1024): string {
@@ -663,6 +689,14 @@ export default class CustomClient extends Client implements ICustomClient {
 
         // register commands
         await registerCommands(this.config.token, this.config.clientId, this.config.guildId, this.config);
+
+        const panelUrl = archeronPanelUrl();
+        if (panelUrl) {
+            Logger.logEvent("SendPBO", "Archeron panel mission upload configured", { panelUrl, apiKey: "set" });
+        } else {
+            console.warn("[SendPBO] ARCHERON_PANEL_URL / ARCHERON_API_KEY not set — /sendpbo will reply that upload isn't configured.");
+            Logger.logEvent("SendPBO", "Archeron panel mission upload not configured");
+        }
 
         console.log("[Bot] Initialization complete!");
         const everyMin = this.config.roleAutoSyncIntervalMinutes;

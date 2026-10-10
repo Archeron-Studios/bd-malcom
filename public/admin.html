@@ -353,10 +353,6 @@
               <label for="helloChannelId">Hello channel ID</label>
               <input type="text" id="helloChannelId" />
             </div>
-            <div>
-              <label for="pboUploadDir">PBO upload directory</label>
-              <input type="text" id="pboUploadDir" />
-            </div>
           </div>
           <div class="row cols-2">
             <div><label for="ch_s1">S1</label><input type="text" id="ch_s1" data-ch="s1" /></div>
@@ -390,6 +386,10 @@
             <div>
               <label for="zeusRequiredRoleIds">Zeus / PBO / fun op / game night (comma or newline)</label>
               <textarea id="zeusRequiredRoleIds"></textarea>
+            </div>
+            <div>
+              <label for="pboUploadRoleIds">Extra PBO upload roles — /uploadpbo, /sendpbo + server list, on top of Zeus (comma or newline)</label>
+              <textarea id="pboUploadRoleIds"></textarea>
             </div>
             <div>
               <label for="bdcMemberRoleId">BDC member role (LOA eligibility)</label>
@@ -944,13 +944,13 @@
 
     function fillForm(data) {
       $('helloChannelId').value = data.helloChannelId || '';
-      $('pboUploadDir').value = data.pboUploadDir || '';
       ['s1','s2','s3','s4','s5','mainop','announcements','announcementsEu','announcementsNa','loa','logs'].forEach((k) => {
         const el = document.querySelector('[data-ch="' + k + '"]');
         if (el) el.value = (data.channels && data.channels[k]) || '';
       });
       $('mainOpAdminRoleIds').value = (data.permissions && data.permissions.mainOpAdminRoleIds || []).join('\n');
       $('zeusRequiredRoleIds').value = (data.permissions && data.permissions.zeusRequiredRoleIds || []).join('\n');
+      $('pboUploadRoleIds').value = (data.permissions && data.permissions.pboUploadRoleIds || []).join('\n');
       const bdc = $('bdcMemberRoleId');
       if (bdc) bdc.value = (data.permissions && data.permissions.bdcMemberRoleId) || '';
       const rs = $('roleAutoSyncIntervalMinutes');
@@ -1053,7 +1053,6 @@
           parseInt($('roleAutoSyncIntervalMinutes').value, 10),
         ),
         helloChannelId: $('helloChannelId').value.trim(),
-        pboUploadDir: $('pboUploadDir').value.trim(),
         channels: {
           s1: $('ch_s1').value.trim(),
           s2: $('ch_s2').value.trim(),
@@ -1070,6 +1069,7 @@
         permissions: {
           mainOpAdminRoleIds: parseIdList($('mainOpAdminRoleIds').value),
           zeusRequiredRoleIds: parseIdList($('zeusRequiredRoleIds').value),
+          pboUploadRoleIds: parseIdList($('pboUploadRoleIds').value),
           bdcMemberRoleId: $('bdcMemberRoleId').value.trim(),
         },
         features: {

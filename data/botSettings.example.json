@@ -1,7 +1,6 @@
 {
   "roleAutoSyncIntervalMinutes": 60,
   "helloChannelId": "",
-  "pboUploadDir": "./temp/pbo_uploads",
   "channels": {
     "s1": "",
     "s2": "",
@@ -18,6 +17,7 @@
   "permissions": {
     "mainOpAdminRoleIds": [],
     "zeusRequiredRoleIds": [],
+    "pboUploadRoleIds": [],
     "bdcMemberRoleId": ""
   },
   "features": {

@@ -14,6 +14,20 @@ This document explains the privileged role configuration, what each protected co
 - Format: Comma-separated role IDs in `.env`.
 - Also used as defaults for initial `data/botSettings.json`.
 
+## Mission Upload (Archeron panel)
+
+`/sendpbo file:<pbo> server:<pick from list>` uploads a mission straight onto an Arma 3 server through the Archeron panel API.
+
+### `ARCHERON_PANEL_URL`
+- Purpose: Base URL of the Archeron panel (example: `https://panel.example.com`, no trailing slash).
+- Format: `.env` only.
+
+### `ARCHERON_API_KEY`
+- Purpose: Panel API key (starts with `ask_`). The key decides which servers appear in the `/sendpbo` server list.
+- Format: `.env` only. Never put it in `data/*.json`; the bot only logs whether it is set.
+
+If either variable is missing, `/sendpbo` replies that mission upload isn't configured.
+
 ## Runtime Source of Truth
 
 After first boot, permissions are read from:
@@ -28,9 +42,13 @@ The admin web UI (`Settings` tab) updates those values via `/api/settings`.
 - `/forcesync`
 - `/mainop`
 
-### Requires `zeusRequiredRoleIds`
+### Requires `zeusRequiredRoleIds` or `pboUploadRoleIds`
 - `/uploadpbo`
-- `/sendpbo`
+- `/sendpbo` (including its server autocomplete list)
+
+`permissions.pboUploadRoleIds` is set in the admin UI under "Extra PBO upload roles" and grants PBO upload only, not the other Zeus commands.
+
+### Requires `zeusRequiredRoleIds`
 - `/funop`
 - `/gamenight`
 
@@ -63,6 +81,7 @@ When saved through the admin UI, the bot reloads runtime config and reschedules 
 1. Put initial role IDs in `.env`:
    - `MAINOP_ADMIN_ROLE_IDS=...`
    - `ZEUS_REQUIRED_ROLE_IDS=...`
+   - `ARCHERON_PANEL_URL=...` and `ARCHERON_API_KEY=...` (for `/sendpbo`)
 2. Start bot once to generate `data/botSettings.json` (if missing).
 3. Open admin UI and adjust permissions in `Settings` as needed.
 4. Validate by testing each privileged slash command with a role that should pass/fail.
