@@ -1,28 +1,10 @@
 import { PermissionFlagsBits, type Guild, type GuildMember } from "discord.js";
 import type { IRoleMappings, INicknameSyncSettings } from "../interfaces/iConfig.js";
 import { DEFAULT_NICKNAME_SYNC_SETTINGS } from "../interfaces/iConfig.js";
+import { companyScopedAssignmentKey } from "../lib/companyAssignment.js";
 import { buildDesiredNickname, nicknamesAreEqual } from "../lib/nicknameFormat.js";
 import prisma from "./Database.js";
 import { Logger } from "./Logger.js";
-
-/**
- * Shared website assignments have separate Alpha (NA) and Bravo (EU) Discord roles.
- * Explicit keys such as `Unslotted - Bravo` are left as written.
- */
-function companyScopedAssignmentKey(
-    assignment: string | null,
-    timezone: "EU" | "NA",
-): string | null {
-    if (!assignment?.trim()) return null;
-    const key = assignment.trim();
-    const lower = key.toLowerCase();
-    const company = timezone === "EU" ? "Bravo" : "Alpha";
-    if (lower === "unslotted") return `Unslotted - ${company}`;
-    if (lower === "reserve" || lower === "reserves") return `Reserves - ${company}`;
-    if (lower === "1st platoon command") return `1st Platoon Command - ${company}`;
-    if (lower === "2nd platoon command") return `2nd Platoon Command - ${company}`;
-    return key;
-}
 
 /** What to apply during a member sync run. */
 export type MemberSyncMode = "full" | "roles" | "nicknames";
@@ -491,11 +473,12 @@ export class RoleSyncService {
                 }
             }
 
-            const scopedAssignment = companyScopedAssignmentKey(record.Assignment, record.Timezone);
+            const rawAssignment = record.Assignment?.trim() || null;
+            const scopedAssignment = companyScopedAssignmentKey(rawAssignment, record.Timezone);
             if (scopedAssignment && this.mappings.assignments?.[scopedAssignment]) {
                 addFromMapping(this.mappings.assignments, scopedAssignment);
-            } else {
-                addFromMapping(this.mappings.assignments, record.Assignment);
+            } else if (!rawAssignment || scopedAssignment === rawAssignment) {
+                addFromMapping(this.mappings.assignments, rawAssignment);
             }
             addFromMapping(this.mappings.ranks, record.Rank);
             addFromMapping(this.mappings.mos, record.MOS);

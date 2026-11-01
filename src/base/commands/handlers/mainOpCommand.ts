@@ -27,6 +27,7 @@ import prisma from "../../classes/Database.js";
 import { Logger } from "../../classes/Logger.js";
 import type { IConfig, IRoleMappings } from "../../interfaces/iConfig.js";
 import { DEFAULT_OP_IMAGE_URL, DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS } from "../../interfaces/iConfig.js";
+import { companyScopedAssignmentKey, type CompanyTimezone } from "../../lib/companyAssignment.js";
 import {
     announcementsChannelIdForRegion,
     COMPANY_LABEL_BY_REGION,
@@ -165,12 +166,27 @@ function getUnslottedSquadName(): string {
     return explicitUnslotted ?? "Unassigned";
 }
 
-function mapAssignmentToSquad(assignment: string | null | undefined): string {
+function mapAssignmentToSquad(
+    assignment: string | null | undefined,
+    timezone?: CompanyTimezone | null,
+): string {
     const unslottedSquad = getUnslottedSquadName();
     if (!assignment) return unslottedSquad;
+
+    if (timezone) {
+        const scoped = companyScopedAssignmentKey(assignment, timezone);
+        if (scoped) {
+            const scopedSquad = squadMappings.assignmentToSquad[scoped];
+            if (scopedSquad) return scopedSquad;
+            if (allSquadNames().includes(scoped)) return scoped;
+            // Rewritten to a company slot that has no Discord role (Bravo has no 4th squad).
+            if (scoped !== assignment.trim()) return unslottedSquad;
+        }
+    }
+
     const mappedSquad = squadMappings.assignmentToSquad[assignment];
     if (mappedSquad) return mappedSquad;
-    if (squadMappings.squadOrder.includes(assignment)) return assignment;
+    if (squadMappings.squadOrder.includes(assignment) || allSquadNames().includes(assignment)) return assignment;
     return unslottedSquad;
 }
 
@@ -844,6 +860,7 @@ interface LoaBoardEntry {
     playerName: string;
     reason: string;
     assignment: string;
+    timezone: CompanyTimezone;
     createdAt: Date;
 }
 
@@ -893,6 +910,7 @@ async function fetchLoaBoardEntries(opEventId: string): Promise<LoaBoardEntry[]>
         playerName: loa.playerName?.trim() || "Unknown",
         reason: loa.reason,
         assignment: loa.User?.bd_servicerecord?.Assignment?.trim() || "Unslotted",
+        timezone: loa.User?.bd_servicerecord?.Timezone === "EU" ? "EU" : "NA",
         createdAt: loa.createdAt,
     }));
 }
@@ -907,9 +925,10 @@ async function buildLoaBoardEmbed(
     const grouped = new Map<string, LoaBoardEntry[]>();
 
     for (const entry of entries) {
-        const bucket = grouped.get(entry.assignment) ?? [];
+        const squadName = mapAssignmentToSquad(entry.assignment, entry.timezone);
+        const bucket = grouped.get(squadName) ?? [];
         bucket.push(entry);
-        grouped.set(entry.assignment, bucket);
+        grouped.set(squadName, bucket);
     }
 
     const sortedAssignments = [...grouped.keys()].sort((a, b) => assignmentSortKey(a) - assignmentSortKey(b));
@@ -933,7 +952,7 @@ async function buildLoaBoardEmbed(
     for (const assignment of sortedAssignments) {
         const members = grouped.get(assignment) ?? [];
         const lines = members.map(formatLoaBoardLine);
-        const squadName = mapAssignmentToSquad(assignment);
+        const squadName = assignment;
         const fieldName = squadEmojiTitles.get(squadName) ?? assignment;
 
         embed.addFields({
@@ -1246,6 +1265,7 @@ async function resolveMemberDisplayName(guild: Guild, userId: string): Promise<s
 interface SignupRosterEntry {
     displayName: string;
     assignment: string | null | undefined;
+    timezone: CompanyTimezone | null;
 }
 
 async function resolveSignupRosterData(
@@ -1274,6 +1294,7 @@ async function resolveSignupRosterData(
             roster.set(discordId, {
                 displayName: await resolveMemberDisplayName(guild, discordId),
                 assignment: dbUser?.bd_servicerecord?.Assignment,
+                timezone: dbUser?.bd_servicerecord?.Timezone === "EU" ? "EU" : dbUser?.bd_servicerecord ? "NA" : null,
             });
         }),
     );
@@ -1417,7 +1438,7 @@ async function buildOpEmbed(
 
     for (const entry of entries) {
         const roster = rosterData.get(entry.userId);
-        const squadName = mapAssignmentToSquad(roster?.assignment);
+        const squadName = mapAssignmentToSquad(roster?.assignment, roster?.timezone);
         const displayName = roster?.displayName ?? `<@${entry.userId}>`;
 
         if (!squadMembers.has(squadName)) {
@@ -1529,7 +1550,7 @@ async function buildSignupRosterExportEmbed(
 
     for (const entry of entries) {
         const roster = rosterData.get(entry.userId);
-        const squadName = mapAssignmentToSquad(roster?.assignment);
+        const squadName = mapAssignmentToSquad(roster?.assignment, roster?.timezone);
         const displayName = roster?.displayName ?? `<@${entry.userId}>`;
         if (!squadMembers.has(squadName)) {
             squadMembers.set(squadName, []);
