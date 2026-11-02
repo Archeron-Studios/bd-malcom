@@ -584,3 +584,40 @@ enum TransferStatus {
   REJECTED
   CANCELLED
 }
+
+enum TrainingRequestKind {
+  MOS
+  STAFF
+  UNIT
+}
+
+enum TrainingRequestStatus {
+  OPEN
+  COMPLETED
+  CLOSED
+}
+
+enum TrainingRequestSource {
+  SITE
+  DISCORD
+}
+
+model bd_f_training {
+  id            String                 @id @default(cuid())
+  userId        String?
+  discordId     String?
+  playerName    String?
+  kind          TrainingRequestKind
+  subject       String
+  preferredWhen String?
+  details       String                 @db.Text
+  status        TrainingRequestStatus  @default(OPEN)
+  source        TrainingRequestSource
+  createdAt     DateTime               @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime               @updatedAt @db.Timestamptz(6)
+
+  @@index([kind, createdAt])
+  @@index([status, createdAt])
+  @@index([userId])
+  @@index([discordId])
+}

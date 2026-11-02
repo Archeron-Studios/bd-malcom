@@ -7,6 +7,7 @@ import { Logger } from '../base/classes/Logger.js';
 import type CustomClient from '../base/classes/CustomClient.js';
 import type { IBotSettings } from '../base/interfaces/iConfig.js';
 import { LeaverDischargeService } from '../base/classes/LeaverDischargeService.js';
+import { parseTrainingNotice, postTrainingRequestNotice, resolveS3Channel } from '../base/lib/trainingRequests.js';
 
 const MAX_BODY = 64_000;
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -545,6 +546,40 @@ export function startAdminServer(client: CustomClient): void {
                     return;
                 }
                 sendJson(res, 200, { data });
+                return;
+            }
+
+            if (req.method === 'POST' && reqUrl.pathname === '/api/training/notify') {
+                if (!client.isReady()) {
+                    sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
+                    return;
+                }
+                const raw = await readBody(req);
+                let parsed: unknown;
+                try {
+                    parsed = JSON.parse(raw) as unknown;
+                } catch {
+                    sendJson(res, 400, { error: 'Invalid JSON' });
+                    return;
+                }
+                const notice = parseTrainingNotice(parsed);
+                if (!notice.ok) {
+                    sendJson(res, 400, { error: notice.error });
+                    return;
+                }
+                try {
+                    const channel = await resolveS3Channel(client);
+                    if (!channel) {
+                        sendJson(res, 503, { error: 'S3-training channel is not available.' });
+                        return;
+                    }
+                    await postTrainingRequestNotice(channel, notice.notice);
+                    sendJson(res, 200, { ok: true });
+                } catch (e) {
+                    Logger.logError('TrainingRequest', e);
+                    const msg = e instanceof Error ? e.message : String(e);
+                    sendJson(res, 502, { error: msg });
+                }
                 return;
             }
 

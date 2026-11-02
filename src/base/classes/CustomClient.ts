@@ -36,6 +36,11 @@ import {
 } from "../commands/handlers/mainOpCommand.js";
 import { announcementsChannelIdForRegion, resolveOpRegion } from "../lib/opRegion.js";
 import { Logger } from "./Logger.js";
+import {
+    ensureTrainingRequestPanel,
+    handleTrainingRequestButton,
+    handleTrainingRequestModal,
+} from "../commands/handlers/trainingRequestHandler.js";
 
 export default class CustomClient extends Client implements ICustomClient {
     config: IConfig;
@@ -100,6 +105,7 @@ export default class CustomClient extends Client implements ICustomClient {
         this.on("interactionCreate", async (interaction) => {
             try {
                 if (interaction.isButton()) {
+                    await handleTrainingRequestButton(interaction);
                     await handleUploadPboInfoButton(interaction);
                     await handleMainOpSignup(interaction, this.mainOpSignupStore, this.config);
                     await handleMainOpLoaButton(interaction, this.config);
@@ -110,6 +116,7 @@ export default class CustomClient extends Client implements ICustomClient {
 
                 if (interaction.isModalSubmit()) {
                     await handleMainOpLoaModal(interaction, this.mainOpSignupStore, this.config);
+                    await handleTrainingRequestModal(interaction, this);
                     return;
                 }
 
@@ -689,6 +696,7 @@ export default class CustomClient extends Client implements ICustomClient {
 
         // register commands
         await registerCommands(this.config.token, this.config.clientId, this.config.guildId, this.config);
+        await ensureTrainingRequestPanel(this);
 
         const panelUrl = archeronPanelUrl();
         if (panelUrl) {
