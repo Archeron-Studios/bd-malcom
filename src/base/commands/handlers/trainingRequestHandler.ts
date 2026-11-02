@@ -302,7 +302,7 @@ async function buildModal(kind: TrainingKind): Promise<ModalBuilder> {
 
 type PrivateInteraction = ButtonInteraction | ModalSubmitInteraction | StringSelectMenuInteraction;
 
-function inTicketCenter(interaction: { guild: unknown; channelId: string }): boolean {
+function inTicketCenter(interaction: { guild: unknown; channelId: string | null }): boolean {
     return Boolean(interaction.guild) && interaction.channelId === ticketCenterChannelId();
 }
 
