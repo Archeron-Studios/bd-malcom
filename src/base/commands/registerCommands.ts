@@ -1,4 +1,4 @@
-import { REST, Routes, SlashCommandBuilder } from "discord.js";
+import { ChannelType, REST, Routes, SlashCommandBuilder } from "discord.js";
 import { Logger } from "../classes/Logger.js";
 import type { IConfig } from "../interfaces/iConfig.js";
 
@@ -81,6 +81,53 @@ function buildCommands(config: IConfig): JsonCommand[] {
                     .setDescription("Mark an existing channel as a honeypot trap")
                     .addChannelOption((opt) =>
                         opt.setName("channel").setDescription("Text channel to use as honeypot").setRequired(true),
+                    ),
+            ),
+        new SlashCommandBuilder()
+            .setName("reactionrole")
+            .setDescription("Post messages that give roles when members react")
+            .addSubcommand((sub) =>
+                sub
+                    .setName("post")
+                    .setDescription("Post a new reaction-role message")
+                    .addChannelOption((opt) =>
+                        opt
+                            .setName("channel")
+                            .setDescription("Channel to post the message in")
+                            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+                            .setRequired(true),
+                    )
+                    .addStringOption((opt) =>
+                        opt
+                            .setName("title")
+                            .setDescription("Title shown on the message")
+                            .setRequired(true)
+                            .setMaxLength(256),
+                    )
+                    .addStringOption((opt) =>
+                        opt
+                            .setName("message")
+                            .setDescription("Text shown above the reaction list")
+                            .setMaxLength(2000),
+                    ),
+            )
+            .addSubcommand((sub) =>
+                sub.setName("list").setDescription("List reaction-role messages"),
+            )
+            .addSubcommand((sub) =>
+                sub
+                    .setName("remove")
+                    .setDescription("Stop a reaction-role message from giving roles")
+                    .addStringOption((opt) =>
+                        opt
+                            .setName("message")
+                            .setDescription("Message link, or the message ID")
+                            .setRequired(true),
+                    )
+                    .addBooleanOption((opt) =>
+                        opt
+                            .setName("delete_message")
+                            .setDescription("Also delete the Discord message (default: yes)"),
                     ),
             ),
     ];

@@ -30,3 +30,5 @@ tsconfig.tsbuildinfo
 data/training-request-panel.json
 # Request ids already pinged in S3-training. Local to this bot; not a database column.
 data/training-request-notified.json
+# Posted reaction-role panels. Local to this bot.
+data/reactionRoles.json

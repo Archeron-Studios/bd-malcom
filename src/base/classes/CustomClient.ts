@@ -42,6 +42,15 @@ import {
     handleTrainingRequestModal,
     handleTrainingRequestMosSelect,
 } from "../commands/handlers/trainingRequestHandler.js";
+import {
+    handleReactionRoleClearAll,
+    handleReactionRoleCommand,
+    handleReactionRoleAdd,
+    handleReactionRoleEmojiCleared,
+    handleReactionRoleInteraction,
+    handleReactionRoleRemove,
+} from "../commands/handlers/reactionRoleHandler.js";
+import { deleteReactionRolePanels } from "../lib/reactionRoles.js";
 
 export default class CustomClient extends Client implements ICustomClient {
     config: IConfig;
@@ -62,9 +71,10 @@ export default class CustomClient extends Client implements ICustomClient {
                 GatewayIntentBits.Guilds,
                 GatewayIntentBits.GuildMembers,
                 GatewayIntentBits.GuildMessages,
+                GatewayIntentBits.GuildMessageReactions,
                 GatewayIntentBits.MessageContent,
             ],
-            partials: [Partials.Message, Partials.Channel, Partials.GuildMember],
+            partials: [Partials.Message, Partials.Channel, Partials.GuildMember, Partials.Reaction, Partials.User],
         });
         this.config = ConfigLoader.loadConfig();
     }
@@ -105,6 +115,17 @@ export default class CustomClient extends Client implements ICustomClient {
 
         this.on("interactionCreate", async (interaction) => {
             try {
+                if (
+                    (interaction.isButton() ||
+                        interaction.isModalSubmit() ||
+                        interaction.isRoleSelectMenu() ||
+                        interaction.isStringSelectMenu()) &&
+                    interaction.customId.startsWith("rr:")
+                ) {
+                    await handleReactionRoleInteraction(interaction, this.config);
+                    return;
+                }
+
                 if (interaction.isButton()) {
                     await handleTrainingRequestButton(interaction);
                     await handleUploadPboInfoButton(interaction);
@@ -347,6 +368,9 @@ export default class CustomClient extends Client implements ICustomClient {
                 case "honeypot":
                     await handleHoneypotCommand(interaction, this.config, () => this.reloadRuntimeConfig());
                     break;
+                case "reactionrole":
+                    await handleReactionRoleCommand(interaction, this.config);
+                    break;
             }
             } catch (err) {
                 Logger.logError("InteractionCreate", err);
@@ -402,6 +426,30 @@ export default class CustomClient extends Client implements ICustomClient {
 
         this.on("messageCreate", async (message) => {
             await handleHoneypotMessage(message, this.config);
+        });
+
+        this.on("messageDelete", (message) => {
+            deleteReactionRolePanels([message.id]);
+        });
+
+        this.on("messageDeleteBulk", (messages) => {
+            deleteReactionRolePanels(messages.keys());
+        });
+
+        this.on("messageReactionAdd", (reaction, user) => {
+            void handleReactionRoleAdd(reaction, user, this.config);
+        });
+
+        this.on("messageReactionRemove", (reaction, user) => {
+            void handleReactionRoleRemove(reaction, user, this.config);
+        });
+
+        this.on("messageReactionRemoveEmoji", (reaction) => {
+            void handleReactionRoleEmojiCleared(reaction);
+        });
+
+        this.on("messageReactionRemoveAll", (message) => {
+            void handleReactionRoleClearAll(message);
         });
 
         this.on("guildMemberUpdate", async (oldMember, newMember) => {
