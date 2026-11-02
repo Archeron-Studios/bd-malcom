@@ -19,16 +19,13 @@ import {
 import { Logger } from "../../classes/Logger.js";
 import {
     deliverTrainingNotice,
-    findSiteUser,
-    insertTrainingRequest,
     isTrainingKind,
     listTrainableMos,
     resolveS3Channel,
     STAFF_SUBJECTS,
-    submissionGate,
+    submitTrainingRequest,
     ticketCenterChannelId,
     TRAINING_KIND_LABELS,
-    trainingLockdownMessage,
     type TrainingKind,
 } from "../../lib/trainingRequests.js";
 
@@ -463,36 +460,26 @@ export async function handleTrainingRequestModal(
             throw new Error("Keep the preferred time under 80 characters.");
         }
 
-        const lockdown = await trainingLockdownMessage(interaction.user.id);
-        if (lockdown) throw new Error(lockdown);
-
-        const gate = await submissionGate(interaction.user.id, kind);
-        if (gate.action === "deny") throw new Error(gate.message);
-        const resent = gate.action === "retry";
-
-        let requestId: string;
-        if (gate.action === "retry") {
-            requestId = gate.id;
-        } else {
-            const linked = await findSiteUser(interaction.user.id);
-            const playerName = linked?.playerName?.trim() || requesterName(interaction);
-            const created = await insertTrainingRequest({
-                userId: linked?.id ?? null,
-                discordId: interaction.user.id,
-                playerName,
-                kind,
-                subject,
-                preferredWhen: preferredRaw || null,
-                details,
-            });
-            requestId = created.id;
-        }
+        const submission = await submitTrainingRequest({
+            discordId: interaction.user.id,
+            fallbackName: requesterName(interaction),
+            kind,
+            subject,
+            preferredWhen: preferredRaw || null,
+            details,
+        });
+        if (submission.action === "deny") throw new Error(submission.message);
+        const resent = submission.action === "retry";
 
         let notified = false;
         try {
             const channel = await resolveS3Channel(client);
             if (channel) {
-                const delivery = await deliverTrainingNotice(channel, requestId);
+                const delivery = await deliverTrainingNotice(
+                    channel,
+                    submission.id,
+                    submission.action === "created" ? submission.notice : undefined,
+                );
                 notified = delivery === "sent" || delivery === "duplicate";
             }
         } catch (err) {

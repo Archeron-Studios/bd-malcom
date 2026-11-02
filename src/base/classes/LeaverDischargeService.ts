@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { PermissionFlagsBits, type Guild, type GuildMember } from "discord.js";
 import type { INicknameSyncSettings, IRoleMappings } from "../interfaces/iConfig.js";
 import {
@@ -90,35 +91,35 @@ async function resolvePlayerName(discordId: string, explicitName: string | null 
     const provided = explicitName?.trim();
     if (provided) return provided;
 
-    const serviceRecord = await prisma.bd_servicerecord.findUnique({
-        where: { DiscordID: discordId },
-        select: {
-            User: {
-                select: {
-                    bd_core: { select: { Playername: true } },
-                    name: true,
-                },
-            },
-        },
-    });
-    const fromRecord =
-        serviceRecord?.User?.bd_core?.Playername?.trim() || serviceRecord?.User?.name?.trim() || "";
-    if (fromRecord) return fromRecord;
-
-    const retired = await prisma.bd_retired.findFirst({
-        where: { leaverDiscordId: discordId },
-        orderBy: { dateLeaving: "desc" },
-        select: { playerName: true },
-    });
-    const fromRetired = retired?.playerName?.trim() ?? "";
-    if (fromRetired) return fromRetired;
-
-    const core = await prisma.bd_core.findFirst({
-        where: { DiscordID: discordId },
-        select: { Playername: true },
-    });
-    const fromCore = core?.Playername?.trim() ?? "";
-    return fromCore || null;
+    const rows = await prisma.$queryRaw<Array<{ name: string | null }>>(Prisma.sql`
+        SELECT name
+        FROM (
+            SELECT COALESCE(NULLIF(BTRIM(c."Playername"), ''), NULLIF(BTRIM(u.name), '')) AS name,
+                   1 AS priority,
+                   NULL::timestamp AS leaving
+            FROM bd_servicerecord sr
+            JOIN "User" u ON u.id = sr.id
+            LEFT JOIN bd_core c ON c.id = u.id
+            WHERE sr."DiscordID" = ${discordId}
+            UNION ALL
+            SELECT NULLIF(BTRIM(r."playerName"), ''),
+                   2,
+                   r."dateLeaving"
+            FROM bd_retired r
+            WHERE r."leaverDiscordId" = ${discordId}
+            UNION ALL
+            SELECT NULLIF(BTRIM(c."Playername"), ''),
+                   3,
+                   NULL::timestamp
+            FROM bd_core c
+            WHERE c."DiscordID" = ${discordId}
+        ) candidates
+        WHERE name IS NOT NULL AND name <> ''
+        ORDER BY priority ASC, leaving DESC NULLS LAST
+        LIMIT 1
+    `);
+    const name = rows[0]?.name?.trim() ?? "";
+    return name || null;
 }
 
 async function setGuildMemberNickname(member: GuildMember, nickname: string): Promise<void> {

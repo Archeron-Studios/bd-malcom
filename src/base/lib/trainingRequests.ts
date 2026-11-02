@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, resolve } from "path";
+import { Prisma } from "@prisma/client";
 import { EmbedBuilder, TextChannel, type Client } from "discord.js";
 import { ConfigLoader } from "../classes/ConfigLoader.js";
 import prisma from "../classes/Database.js";
@@ -97,21 +98,37 @@ export async function listTrainableMos(): Promise<string[]> {
     }
 }
 
-export async function findSiteUser(discordId: string): Promise<{ id: string; playerName: string | null } | null> {
-    const byDiscord = await prisma.user.findUnique({
+type DbClient = Prisma.TransactionClient | typeof prisma;
+
+export type LinkedSiteUser = {
+    id: string;
+    playerName: string | null;
+    role: string[];
+};
+
+async function findLinkedSiteUser(db: DbClient, discordId: string): Promise<LinkedSiteUser | null> {
+    const byDiscord = await db.user.findUnique({
         where: { discordId },
-        select: { id: true, bd_core: { select: { Playername: true } } },
+        select: { id: true, role: true, bd_core: { select: { Playername: true } } },
     });
     if (byDiscord) {
-        return { id: byDiscord.id, playerName: byDiscord.bd_core?.Playername ?? null };
+        return { id: byDiscord.id, playerName: byDiscord.bd_core?.Playername ?? null, role: byDiscord.role };
     }
 
-    const account = await prisma.account.findUnique({
+    const account = await db.account.findUnique({
         where: { providerAccountId: discordId },
-        select: { User: { select: { id: true, bd_core: { select: { Playername: true } } } } },
+        select: { User: { select: { id: true, role: true, bd_core: { select: { Playername: true } } } } },
     });
     if (!account?.User) return null;
-    return { id: account.User.id, playerName: account.User.bd_core?.Playername ?? null };
+    return {
+        id: account.User.id,
+        playerName: account.User.bd_core?.Playername ?? null,
+        role: account.User.role,
+    };
+}
+
+export async function findSiteUser(discordId: string): Promise<LinkedSiteUser | null> {
+    return findLinkedSiteUser(prisma, discordId);
 }
 
 export async function insertTrainingRequest(input: {
@@ -267,13 +284,10 @@ export type SubmissionGate =
     | { action: "retry"; id: string }
     | { action: "deny"; message: string };
 
-/** One open request per Discord user per kind, and one new request per kind per hour. */
-export async function submissionGate(discordId: string, kind: TrainingKind): Promise<SubmissionGate> {
-    const open = await prisma.bd_f_training.findFirst({
-        where: { discordId, kind, status: "OPEN" },
-        orderBy: { createdAt: "desc" },
-        select: { id: true },
-    });
+type GateRow = { id: string; status: string; createdAt: Date };
+
+function gateFromRows(rows: GateRow[]): SubmissionGate {
+    const open = rows.find((row) => row.status === "OPEN");
     if (open) {
         if (!hasNotified(open.id)) return { action: "retry", id: open.id };
         return {
@@ -282,14 +296,59 @@ export async function submissionGate(discordId: string, kind: TrainingKind): Pro
         };
     }
 
-    const recent = await prisma.bd_f_training.findFirst({
-        where: { discordId, kind, createdAt: { gte: new Date(Date.now() - SUBMIT_COOLDOWN_MS) } },
-        select: { id: true },
-    });
-    if (recent) {
+    const cutoff = Date.now() - SUBMIT_COOLDOWN_MS;
+    if (rows.some((row) => row.createdAt.getTime() >= cutoff)) {
         return { action: "deny", message: "You can submit one request of this type per hour." };
     }
     return { action: "create" };
+}
+
+async function loadGateRows(db: DbClient, discordId: string, kind: TrainingKind): Promise<GateRow[]> {
+    return db.bd_f_training.findMany({
+        where: {
+            discordId,
+            kind,
+            OR: [{ status: "OPEN" }, { createdAt: { gte: new Date(Date.now() - SUBMIT_COOLDOWN_MS) } }],
+        },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, status: true, createdAt: true },
+    });
+}
+
+/** One open request per Discord user per kind, and one new request per kind per hour. */
+export async function submissionGate(discordId: string, kind: TrainingKind): Promise<SubmissionGate> {
+    return gateFromRows(await loadGateRows(prisma, discordId, kind));
+}
+
+type LockdownRow = {
+    enabled: boolean;
+    blockMemberAccess: boolean;
+    dateStart: Date | null;
+    dateEnd: Date | null;
+};
+
+function lockdownDenial(row: LockdownRow | undefined, linked: LinkedSiteUser | null): string | null {
+    if (!row?.enabled || !row.blockMemberAccess) return null;
+    const now = new Date();
+    if (row.dateStart && now < new Date(row.dateStart)) return null;
+    if (row.dateEnd && now > new Date(row.dateEnd)) return null;
+    if (!linked) return null;
+    if (linked.role.some((role) => LOCKDOWN_BYPASS_ROLES.has(role))) return null;
+    if (!linked.role.some((role) => LOCKDOWN_MEMBER_ROLES.has(role))) return null;
+    return "Site is in lockdown — you cannot submit a training request right now.";
+}
+
+async function readLockdownRow(db: DbClient): Promise<LockdownRow | undefined> {
+    const registered = await db.$queryRaw<Array<{ reg: string | null }>>`
+        SELECT to_regclass('bd_site_lockdown')::text AS reg
+    `;
+    if (!registered[0]?.reg) return undefined;
+    const rows = await db.$queryRaw<LockdownRow[]>`
+        SELECT enabled, "blockMemberAccess", "dateStart", "dateEnd"
+        FROM bd_site_lockdown
+        WHERE id = 1
+    `;
+    return rows[0];
 }
 
 /**
@@ -298,44 +357,72 @@ export async function submissionGate(discordId: string, kind: TrainingKind): Pro
  * Missing lockdown table does not block Discord. Unlinked Discord users have no site role.
  */
 export async function trainingLockdownMessage(discordId: string): Promise<string | null> {
-    let row: {
-        enabled: boolean;
-        blockMemberAccess: boolean;
-        dateStart: Date | null;
-        dateEnd: Date | null;
-    } | undefined;
     try {
-        const rows = await prisma.$queryRaw<Array<{
-            enabled: boolean;
-            blockMemberAccess: boolean;
-            dateStart: Date | null;
-            dateEnd: Date | null;
-        }>>`
-            SELECT enabled, "blockMemberAccess", "dateStart", "dateEnd"
-            FROM bd_site_lockdown
-            WHERE id = 1
-        `;
-        row = rows[0];
+        const row = await readLockdownRow(prisma);
+        if (!row?.enabled || !row.blockMemberAccess) return null;
+        const linked = await findLinkedSiteUser(prisma, discordId);
+        return lockdownDenial(row, linked);
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (/bd_site_lockdown|does not exist|P2021/i.test(msg)) return null;
         throw err;
     }
-    if (!row?.enabled || !row.blockMemberAccess) return null;
-    const now = new Date();
-    if (row.dateStart && now < new Date(row.dateStart)) return null;
-    if (row.dateEnd && now > new Date(row.dateEnd)) return null;
+}
 
-    const linked = await findSiteUser(discordId);
-    if (!linked) return null;
-    const user = await prisma.user.findUnique({
-        where: { id: linked.id },
-        select: { role: true },
+export type TrainingSubmission =
+    | { action: "deny"; message: string }
+    | { action: "retry"; id: string }
+    | { action: "created"; id: string; notice: TrainingNotice };
+
+/**
+ * Lockdown, the open/cooldown gate, the linked site user, and the insert commit together.
+ * The Discord trainer ping stays outside this transaction.
+ */
+export async function submitTrainingRequest(input: {
+    discordId: string;
+    fallbackName: string;
+    kind: TrainingKind;
+    subject: string;
+    preferredWhen: string | null;
+    details: string;
+}): Promise<TrainingSubmission> {
+    return prisma.$transaction(async (tx) => {
+        const linked = await findLinkedSiteUser(tx, input.discordId);
+        const lockdown = lockdownDenial(await readLockdownRow(tx), linked);
+        if (lockdown) return { action: "deny", message: lockdown };
+
+        const gate = gateFromRows(await loadGateRows(tx, input.discordId, input.kind));
+        if (gate.action === "deny") return gate;
+        if (gate.action === "retry") return gate;
+
+        const created = await tx.bd_f_training.create({
+            data: {
+                userId: linked?.id ?? null,
+                discordId: input.discordId,
+                playerName: linked?.playerName?.trim() || input.fallbackName,
+                kind: input.kind,
+                subject: input.subject,
+                preferredWhen: input.preferredWhen,
+                details: input.details,
+                source: "DISCORD",
+            },
+            select: { id: true },
+        });
+        return {
+            action: "created",
+            id: created.id,
+            notice: {
+                id: created.id,
+                kind: input.kind,
+                subject: input.subject,
+                playerName: linked?.playerName?.trim() || input.fallbackName,
+                discordId: DISCORD_USER_ID.test(input.discordId) ? input.discordId : null,
+                preferredWhen: input.preferredWhen,
+                details: input.details,
+                source: "DISCORD",
+            },
+        };
     });
-    const roles = user?.role ?? [];
-    if (roles.some((role) => LOCKDOWN_BYPASS_ROLES.has(role))) return null;
-    if (!roles.some((role) => LOCKDOWN_MEMBER_ROLES.has(role))) return null;
-    return "Site is in lockdown — you cannot submit a training request right now.";
 }
 
 function noticeFromRow(row: {
@@ -367,17 +454,26 @@ export type TrainingDelivery = "sent" | "duplicate" | "missing";
  * Posts the saved row once. A second call for the same id does not ping again.
  * Ping history stays in a local file. This does not write a new column on `bd_f_training`.
  */
-export async function deliverTrainingNotice(channel: TextChannel, id: string): Promise<TrainingDelivery> {
-    const row = await prisma.bd_f_training.findUnique({ where: { id } });
-    if (!row) return "missing";
+export async function deliverTrainingNotice(
+    channel: TextChannel,
+    id: string,
+    preloaded?: TrainingNotice,
+): Promise<TrainingDelivery> {
     if (hasNotified(id) || notifyInFlight.has(id)) return "duplicate";
-    if (!isTrainingKind(row.kind) || (row.source !== "SITE" && row.source !== "DISCORD")) {
-        throw new Error("Stored training request is incomplete.");
+
+    let notice = preloaded?.id === id ? preloaded : undefined;
+    if (!notice) {
+        const row = await prisma.bd_f_training.findUnique({ where: { id } });
+        if (!row) return "missing";
+        if (!isTrainingKind(row.kind) || (row.source !== "SITE" && row.source !== "DISCORD")) {
+            throw new Error("Stored training request is incomplete.");
+        }
+        notice = noticeFromRow(row);
     }
 
     notifyInFlight.add(id);
     try {
-        await postTrainingRequestNotice(channel, noticeFromRow(row));
+        await postTrainingRequestNotice(channel, notice);
         markNotified(id);
         return "sent";
     } finally {
