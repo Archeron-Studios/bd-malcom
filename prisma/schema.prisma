@@ -602,6 +602,7 @@ enum TrainingRequestSource {
   DISCORD
 }
 
+/// Mirrors bd-web. That repo owns the table and its migrations. Read and insert existing columns only.
 model bd_f_training {
   id            String                 @id @default(cuid())
   userId        String?

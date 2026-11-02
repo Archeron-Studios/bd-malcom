@@ -127,6 +127,8 @@ export interface IBotSettings {
         announcementsNa: string;
         loa: string;
         logs: string;
+        /** Ticket Center channel for the training-request panel. Empty uses the built-in channel id. */
+        ticketCenter: string;
     };
     permissions: {
         mainOpAdminRoleIds: string[];
@@ -177,6 +179,8 @@ export interface IConfig {
         announcementsNa: string;
         loa: string;
         logs: string;
+        /** Ticket Center channel for the training-request panel. Empty uses the built-in channel id. */
+        ticketCenter: string;
     };
     permissions: {
         mainOpAdminRoleIds: string[];

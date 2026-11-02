@@ -40,6 +40,7 @@ import {
     ensureTrainingRequestPanel,
     handleTrainingRequestButton,
     handleTrainingRequestModal,
+    handleTrainingRequestMosSelect,
 } from "../commands/handlers/trainingRequestHandler.js";
 
 export default class CustomClient extends Client implements ICustomClient {
@@ -117,6 +118,11 @@ export default class CustomClient extends Client implements ICustomClient {
                 if (interaction.isModalSubmit()) {
                     await handleMainOpLoaModal(interaction, this.mainOpSignupStore, this.config);
                     await handleTrainingRequestModal(interaction, this);
+                    return;
+                }
+
+                if (interaction.isStringSelectMenu() && interaction.customId.startsWith("training_req_mos_select:")) {
+                    await handleTrainingRequestMosSelect(interaction);
                     return;
                 }
 

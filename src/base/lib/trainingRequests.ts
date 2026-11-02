@@ -1,6 +1,10 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { dirname, resolve } from "path";
 import { EmbedBuilder, TextChannel, type Client } from "discord.js";
+import { ConfigLoader } from "../classes/ConfigLoader.js";
 import prisma from "../classes/Database.js";
 
+/** Used when `channels.ticketCenter` is empty. */
 export const TICKET_CENTER_CHANNEL_ID = "1280227077739511808";
 export const S3_TRAINING_CHANNEL_ID = "1066559756820566058";
 
@@ -166,7 +170,7 @@ export async function postTrainingRequestNotice(channel: TextChannel, notice: Tr
             { name: "Subject", value: oneLine(notice.subject, 200) || "—" },
             { name: "Preferred", value: notice.preferredWhen?.trim() ? oneLine(notice.preferredWhen, 200) : "—" },
             { name: "Details", value: notice.details.trim().slice(0, 1000) || "—" },
-            { name: "Source", value: notice.source === "DISCORD" ? "Discord" : "Website" },
+            { name: "Source", value: notice.source === "DISCORD" ? "Discord" : "Site" },
         )
         .setFooter({ text: `Request ${notice.id}` })
         .setTimestamp(new Date());
@@ -185,52 +189,198 @@ function readString(value: unknown, max: number): string | null {
     return trimmed;
 }
 
-export function parseTrainingNotice(body: unknown): { ok: true; notice: TrainingNotice } | { ok: false; error: string } {
+/** Website notify sends only the saved row id. Discord text comes from `bd_f_training`. */
+export function parseTrainingNoticeId(body: unknown): { ok: true; id: string } | { ok: false; error: string } {
     if (typeof body !== "object" || body === null) {
         return { ok: false, error: "Expected a JSON object." };
     }
-    const record = body as Record<string, unknown>;
-    const id = readString(record.id, 64);
-    const kindRaw = readString(record.kind, 16);
-    const subject = readString(record.subject, 80);
-    const playerName = readString(record.playerName, 100);
-    const details = typeof record.details === "string" ? record.details.trim() : "";
-    const sourceRaw = readString(record.source, 16);
-    if (!id || !kindRaw || !isTrainingKind(kindRaw) || !subject || !playerName || !sourceRaw) {
-        return { ok: false, error: "Missing or invalid training notice fields." };
-    }
-    if (sourceRaw !== "SITE" && sourceRaw !== "DISCORD") {
-        return { ok: false, error: "source must be SITE or DISCORD." };
-    }
-    if (details.length < 5 || details.length > 1000) {
-        return { ok: false, error: "details must be between 5 and 1000 characters." };
-    }
+    const id = readString((body as { id?: unknown }).id, 64);
+    if (!id) return { ok: false, error: "Missing or invalid training request id." };
+    return { ok: true, id };
+}
 
-    const preferredRaw = record.preferredWhen;
-    let preferredWhen: string | null = null;
-    if (typeof preferredRaw === "string" && preferredRaw.trim()) {
-        if (preferredRaw.trim().length > 80) {
-            return { ok: false, error: "preferredWhen must be 80 characters or fewer." };
+export function ticketCenterChannelId(): string {
+    try {
+        const configured = ConfigLoader.getConfig().channels.ticketCenter.trim();
+        if (configured) return configured;
+    } catch {
+        // Config is not loaded yet; the built-in Ticket Center id still posts the panel.
+    }
+    return TICKET_CENTER_CHANNEL_ID;
+}
+
+const SUBMIT_COOLDOWN_MS = 60 * 60 * 1000;
+const NOTIFIED_ID_LIMIT = 2000;
+
+/**
+ * Which request ids this bot has already pinged. Kept on disk so a retry does not
+ * ping twice, without adding a column to the shared database. bd-web owns that schema.
+ */
+const notifiedIds = new Set<string>();
+const notifyInFlight = new Set<string>();
+let notifiedLoaded = false;
+
+function notifiedPath(): string {
+    return resolve(process.cwd(), "data", "training-request-notified.json");
+}
+
+function loadNotifiedIds(): Set<string> {
+    if (notifiedLoaded) return notifiedIds;
+    notifiedLoaded = true;
+    try {
+        const path = notifiedPath();
+        if (!existsSync(path)) return notifiedIds;
+        const parsed = JSON.parse(readFileSync(path, "utf8")) as { ids?: unknown };
+        if (!Array.isArray(parsed.ids)) return notifiedIds;
+        for (const id of parsed.ids) {
+            if (typeof id === "string" && id.trim()) notifiedIds.add(id.trim());
         }
-        preferredWhen = preferredRaw.trim();
+    } catch {
+        // A missing or unreadable file means this process has no ping history yet.
+    }
+    return notifiedIds;
+}
+
+function hasNotified(id: string): boolean {
+    return loadNotifiedIds().has(id);
+}
+
+function persistNotifiedIds(): void {
+    const ids = [...loadNotifiedIds()].slice(-NOTIFIED_ID_LIMIT);
+    notifiedIds.clear();
+    for (const id of ids) notifiedIds.add(id);
+    const path = notifiedPath();
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ ids }, null, 2), "utf8");
+}
+
+function markNotified(id: string): void {
+    loadNotifiedIds().add(id);
+    persistNotifiedIds();
+}
+
+const LOCKDOWN_BYPASS_ROLES = new Set(["CMDMOD", "ADMIN", "SUPADMIN"]);
+const LOCKDOWN_MEMBER_ROLES = new Set(["MEMBER", "NCO", "S1", "S2", "S3", "S4", "S5"]);
+
+export type SubmissionGate =
+    | { action: "create" }
+    | { action: "retry"; id: string }
+    | { action: "deny"; message: string };
+
+/** One open request per Discord user per kind, and one new request per kind per hour. */
+export async function submissionGate(discordId: string, kind: TrainingKind): Promise<SubmissionGate> {
+    const open = await prisma.bd_f_training.findFirst({
+        where: { discordId, kind, status: "OPEN" },
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+    });
+    if (open) {
+        if (!hasNotified(open.id)) return { action: "retry", id: open.id };
+        return {
+            action: "deny",
+            message: "You already have an open request of this type. Wait for trainers to close it before sending another.",
+        };
     }
 
-    const discordRaw = record.discordId;
-    const discordId = typeof discordRaw === "string" && DISCORD_USER_ID.test(discordRaw.trim())
-        ? discordRaw.trim()
-        : null;
+    const recent = await prisma.bd_f_training.findFirst({
+        where: { discordId, kind, createdAt: { gte: new Date(Date.now() - SUBMIT_COOLDOWN_MS) } },
+        select: { id: true },
+    });
+    if (recent) {
+        return { action: "deny", message: "You can submit one request of this type per hour." };
+    }
+    return { action: "create" };
+}
 
+/**
+ * Same member-lockdown rule as the website: active lockdown with member access blocked
+ * stops linked site members unless they hold CMDMOD, ADMIN, or SUPADMIN.
+ * Missing lockdown table does not block Discord. Unlinked Discord users have no site role.
+ */
+export async function trainingLockdownMessage(discordId: string): Promise<string | null> {
+    let row: {
+        enabled: boolean;
+        blockMemberAccess: boolean;
+        dateStart: Date | null;
+        dateEnd: Date | null;
+    } | undefined;
+    try {
+        const rows = await prisma.$queryRaw<Array<{
+            enabled: boolean;
+            blockMemberAccess: boolean;
+            dateStart: Date | null;
+            dateEnd: Date | null;
+        }>>`
+            SELECT enabled, "blockMemberAccess", "dateStart", "dateEnd"
+            FROM bd_site_lockdown
+            WHERE id = 1
+        `;
+        row = rows[0];
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/bd_site_lockdown|does not exist|P2021/i.test(msg)) return null;
+        throw err;
+    }
+    if (!row?.enabled || !row.blockMemberAccess) return null;
+    const now = new Date();
+    if (row.dateStart && now < new Date(row.dateStart)) return null;
+    if (row.dateEnd && now > new Date(row.dateEnd)) return null;
+
+    const linked = await findSiteUser(discordId);
+    if (!linked) return null;
+    const user = await prisma.user.findUnique({
+        where: { id: linked.id },
+        select: { role: true },
+    });
+    const roles = user?.role ?? [];
+    if (roles.some((role) => LOCKDOWN_BYPASS_ROLES.has(role))) return null;
+    if (!roles.some((role) => LOCKDOWN_MEMBER_ROLES.has(role))) return null;
+    return "Site is in lockdown — you cannot submit a training request right now.";
+}
+
+function noticeFromRow(row: {
+    id: string;
+    kind: TrainingKind;
+    subject: string;
+    playerName: string | null;
+    discordId: string | null;
+    preferredWhen: string | null;
+    details: string;
+    source: TrainingSource;
+}): TrainingNotice {
+    const discordId = row.discordId && DISCORD_USER_ID.test(row.discordId) ? row.discordId : null;
     return {
-        ok: true,
-        notice: {
-            id,
-            kind: kindRaw,
-            subject,
-            playerName,
-            discordId,
-            preferredWhen,
-            details,
-            source: sourceRaw,
-        },
+        id: row.id,
+        kind: row.kind,
+        subject: row.subject,
+        playerName: row.playerName?.trim() || "Unknown",
+        discordId,
+        preferredWhen: row.preferredWhen,
+        details: row.details,
+        source: row.source,
     };
+}
+
+export type TrainingDelivery = "sent" | "duplicate" | "missing";
+
+/**
+ * Posts the saved row once. A second call for the same id does not ping again.
+ * Ping history stays in a local file. This does not write a new column on `bd_f_training`.
+ */
+export async function deliverTrainingNotice(channel: TextChannel, id: string): Promise<TrainingDelivery> {
+    const row = await prisma.bd_f_training.findUnique({ where: { id } });
+    if (!row) return "missing";
+    if (hasNotified(id) || notifyInFlight.has(id)) return "duplicate";
+    if (!isTrainingKind(row.kind) || (row.source !== "SITE" && row.source !== "DISCORD")) {
+        throw new Error("Stored training request is incomplete.");
+    }
+
+    notifyInFlight.add(id);
+    try {
+        await postTrainingRequestNotice(channel, noticeFromRow(row));
+        markNotified(id);
+        return "sent";
+    } finally {
+        notifyInFlight.delete(id);
+    }
 }

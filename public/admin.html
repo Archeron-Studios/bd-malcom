@@ -366,8 +366,10 @@
             <div><label for="ch_announcements_na">NA announcements (optional)</label><input type="text" id="ch_announcements_na" data-ch="announcementsNa" /></div>
             <div><label for="ch_loa">LOA</label><input type="text" id="ch_loa" data-ch="loa" /></div>
             <div><label for="ch_logs">Logs channel</label><input type="text" id="ch_logs" data-ch="logs" /></div>
+            <div><label for="ch_ticketCenter">Ticket Center (training requests)</label><input type="text" id="ch_ticketCenter" data-ch="ticketCenter" /></div>
           </div>
           <p class="hint">
+            Leave Ticket Center empty to keep the built-in training-request channel.
             Leave EU and NA announcement channels empty to post both regions in Announcements.
             An op tagged NA pings Alpha Company; EU pings Bravo Company.
             Ops with no region keep the main ping list. Tag one with <code>/mainop</code> region EU or NA, or set the calendar <code>timezone</code> / server name to EU or NA.
@@ -944,7 +946,7 @@
 
     function fillForm(data) {
       $('helloChannelId').value = data.helloChannelId || '';
-      ['s1','s2','s3','s4','s5','mainop','announcements','announcementsEu','announcementsNa','loa','logs'].forEach((k) => {
+      ['s1','s2','s3','s4','s5','mainop','announcements','announcementsEu','announcementsNa','loa','logs','ticketCenter'].forEach((k) => {
         const el = document.querySelector('[data-ch="' + k + '"]');
         if (el) el.value = (data.channels && data.channels[k]) || '';
       });
@@ -1065,6 +1067,7 @@
           announcementsNa: $('ch_announcements_na') ? $('ch_announcements_na').value.trim() : '',
           loa: $('ch_loa').value.trim(),
           logs: $('ch_logs').value.trim(),
+          ticketCenter: $('ch_ticketCenter') ? $('ch_ticketCenter').value.trim() : '',
         },
         permissions: {
           mainOpAdminRoleIds: parseIdList($('mainOpAdminRoleIds').value),

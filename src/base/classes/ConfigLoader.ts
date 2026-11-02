@@ -48,6 +48,7 @@ function defaultBotSettingsFromEnv(): IBotSettings {
             announcementsNa: process.env.CHANNEL_ANNOUNCEMENTS_NA ?? '',
             loa: process.env.CHANNEL_LOA ?? '',
             logs: process.env.CHANNEL_LOGS ?? '',
+            ticketCenter: process.env.CHANNEL_TICKET_CENTER ?? '',
         },
         permissions: {
             mainOpAdminRoleIds: parseCommaList(process.env.MAINOP_ADMIN_ROLE_IDS),
@@ -331,6 +332,7 @@ function parseBotSettingsJson(raw: unknown): IBotSettings {
             announcementsNa: str('announcementsNa', ch),
             loa: str('loa', ch),
             logs: str('logs', ch),
+            ticketCenter: str('ticketCenter', ch),
         },
         permissions: {
             mainOpAdminRoleIds: mainOp.map((id) => id.trim()).filter((id) => id.length > 0),

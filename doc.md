@@ -76,6 +76,17 @@ The admin web UI (`Settings` tab) updates those values via `/api/settings`.
 
 When saved through the admin UI, the bot reloads runtime config and reschedules role sync timers without needing a restart.
 
+## Training requests
+
+Ticket Center posts a training form. Submissions are stored in `bd_f_training`, which bd-web creates and migrates. This bot does not add columns or migrations for that table. It reads the saved row, then pings the matching trainer role in S3-training.
+
+- `channels.ticketCenter` in `data/botSettings.json` selects the Ticket Center channel. Leave it empty to use the built-in channel.
+- `TRAINING_NOTIFY_TOKEN` in the bot `.env` is the only credential accepted by `POST /api/training/notify`. The body is `{ "id": "<bd_f_training id>" }`. The bot loads the text from that row.
+- The website sends the same secret as `MALCOM_TRAINING_NOTIFY_TOKEN`. Leaver role removal still uses `MALCOM_ADMIN_TOKEN` / `ADMIN_WEB_TOKEN`.
+- The admin server stays on `127.0.0.1:3099` until the admin panel moves off localhost. A remote site needs `MALCOM_ADMIN_URL` to reach that process.
+- One open request per person per kind, and one new request of that kind per hour. A repeat of the same open site request notifies the existing row instead of inserting another.
+- Ping history for duplicate Discord posts is `data/training-request-notified.json` on the bot. It is not a database column.
+
 ## Quick Setup Checklist
 
 1. Put initial role IDs in `.env`:

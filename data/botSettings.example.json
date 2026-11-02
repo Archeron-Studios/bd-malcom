@@ -12,7 +12,8 @@
     "announcementsEu": "",
     "announcementsNa": "",
     "loa": "",
-    "logs": ""
+    "logs": "",
+    "ticketCenter": ""
   },
   "permissions": {
     "mainOpAdminRoleIds": [],

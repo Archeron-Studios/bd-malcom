@@ -8,31 +8,39 @@ import {
     EmbedBuilder,
     MessageFlags,
     ModalBuilder,
+    StringSelectMenuBuilder,
     TextChannel,
     TextInputStyle,
     type ButtonInteraction,
     type Client,
     type ModalSubmitInteraction,
+    type StringSelectMenuInteraction,
 } from "discord.js";
 import { Logger } from "../../classes/Logger.js";
 import {
+    deliverTrainingNotice,
     findSiteUser,
     insertTrainingRequest,
     isTrainingKind,
     listTrainableMos,
-    postTrainingRequestNotice,
     resolveS3Channel,
     STAFF_SUBJECTS,
-    TICKET_CENTER_CHANNEL_ID,
+    submissionGate,
+    ticketCenterChannelId,
     TRAINING_KIND_LABELS,
+    trainingLockdownMessage,
     type TrainingKind,
 } from "../../lib/trainingRequests.js";
 
 const OPEN_PREFIX = "training_req_open:";
 const MODAL_PREFIX = "training_req_modal:";
+const MOS_PAGE_PREFIX = "training_req_mos_page:";
+const MOS_SELECT_PREFIX = "training_req_mos_select:";
 const PANEL_FOOTER = "training-request-panel";
-const MORE = "__more__";
-const ABOVE = "__above__";
+const MOS_PAGE_SIZE = 25;
+const PENDING_MOS_MS = 10 * 60 * 1000;
+
+const pendingMos = new Map<string, { subject: string; expiresAt: number }>();
 
 function panelPath(): string {
     return resolve(process.cwd(), "data", "training-request-panel.json");
@@ -63,7 +71,7 @@ function panelPayload() {
             [
                 "Request MOS training, staff training (S1–S5), or unit and personal training (FTXs, skills, and similar).",
                 "",
-                "Click a button to open the form. Only you can see it. The request is saved, and the matching trainer role is pinged in S3-training.",
+                "Click a button. Only you can see the form. MOS training starts with a list you can page through. The request is saved, and the matching trainer role is pinged in S3-training.",
             ].join("\n"),
         )
         .setFooter({ text: PANEL_FOOTER });
@@ -92,10 +100,11 @@ function panelPayload() {
 
 export async function ensureTrainingRequestPanel(client: Client): Promise<void> {
     try {
-        const channel = await client.channels.fetch(TICKET_CENTER_CHANNEL_ID).catch(() => null);
+        const channelId = ticketCenterChannelId();
+        const channel = await client.channels.fetch(channelId).catch(() => null);
         if (!(channel instanceof TextChannel)) {
             Logger.logEvent("TrainingRequest", "Ticket Center channel is not a text channel", {
-                channelId: TICKET_CENTER_CHANNEL_ID,
+                channelId,
             });
             return;
         }
@@ -176,20 +185,63 @@ function selectLabel(
     );
 }
 
-function mosSelects(names: string[]) {
-    const asOption = (name: string) => ({ label: name.slice(0, 100), value: name.slice(0, 100) });
-    if (names.length <= 25) {
-        return { primary: names.map(asOption) };
+function rememberMos(userId: string, subject: string): void {
+    const now = Date.now();
+    for (const [key, value] of pendingMos) {
+        if (value.expiresAt <= now) pendingMos.delete(key);
+    }
+    pendingMos.set(userId, { subject, expiresAt: now + PENDING_MOS_MS });
+}
+
+function takeMos(userId: string): string | null {
+    const entry = pendingMos.get(userId);
+    pendingMos.delete(userId);
+    if (!entry || entry.expiresAt <= Date.now()) return null;
+    return entry.subject;
+}
+
+function canonicalMos(names: readonly string[], chosen: string): string | undefined {
+    const key = chosen.trim().toLowerCase();
+    return names.find((name) => name.toLowerCase() === key || name.slice(0, 100).toLowerCase() === key);
+}
+
+async function mosPagePayload(page: number): Promise<{
+    content: string;
+    components: ActionRowBuilder<StringSelectMenuBuilder | ButtonBuilder>[];
+} | null> {
+    const names = await listTrainableMos();
+    if (names.length === 0) return null;
+    const pageCount = Math.ceil(names.length / MOS_PAGE_SIZE);
+    const index = Math.min(Math.max(page, 0), pageCount - 1);
+    const slice = names.slice(index * MOS_PAGE_SIZE, index * MOS_PAGE_SIZE + MOS_PAGE_SIZE);
+    const select = new StringSelectMenuBuilder()
+        .setCustomId(`${MOS_SELECT_PREFIX}${index}`)
+        .setPlaceholder(`MOS ${index * MOS_PAGE_SIZE + 1}–${index * MOS_PAGE_SIZE + slice.length} of ${names.length}`)
+        .setMinValues(1)
+        .setMaxValues(1)
+        .addOptions(slice.map((name) => ({ label: name.slice(0, 100), value: name.slice(0, 100) })));
+    const rows: ActionRowBuilder<StringSelectMenuBuilder | ButtonBuilder>[] = [
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select),
+    ];
+    if (pageCount > 1) {
+        rows.push(
+            new ActionRowBuilder<ButtonBuilder>().addComponents(
+                new ButtonBuilder()
+                    .setCustomId(`${MOS_PAGE_PREFIX}${index - 1}`)
+                    .setLabel("Previous")
+                    .setStyle(ButtonStyle.Secondary)
+                    .setDisabled(index === 0),
+                new ButtonBuilder()
+                    .setCustomId(`${MOS_PAGE_PREFIX}${index + 1}`)
+                    .setLabel("Next")
+                    .setStyle(ButtonStyle.Secondary)
+                    .setDisabled(index >= pageCount - 1),
+            ),
+        );
     }
     return {
-        primary: [
-            ...names.slice(0, 24).map(asOption),
-            { label: "More MOS in the next list", value: MORE },
-        ],
-        extra: [
-            { label: "Use the first list", value: ABOVE },
-            ...names.slice(24, 48).map(asOption),
-        ],
+        content: `Pick an MOS (${index + 1}/${pageCount}). Then add when you want it and what to cover.`,
+        components: rows,
     };
 }
 
@@ -247,24 +299,17 @@ async function buildModal(kind: TrainingKind): Promise<ModalBuilder> {
         return modal;
     }
 
-    const names = await listTrainableMos();
-    if (names.length === 0) {
-        throw new Error("No MOS options are available right now.");
-    }
-    const selects = mosSelects(names);
-    const labels = [
-        selectLabel("MOS", "mos", "Select an MOS", selects.primary),
-        preferred,
-        details,
-    ];
-    if (selects.extra) {
-        labels.splice(1, 0, selectLabel("More MOS", "mos_more", "Only if you picked More above", selects.extra));
-    }
-    modal.addLabelComponents(...labels);
+    modal.addLabelComponents(preferred, details);
     return modal;
 }
 
-async function replyPrivate(interaction: ButtonInteraction | ModalSubmitInteraction, content: string): Promise<void> {
+type PrivateInteraction = ButtonInteraction | ModalSubmitInteraction | StringSelectMenuInteraction;
+
+function inTicketCenter(interaction: { guild: unknown; channelId: string }): boolean {
+    return Boolean(interaction.guild) && interaction.channelId === ticketCenterChannelId();
+}
+
+async function replyPrivate(interaction: PrivateInteraction, content: string): Promise<void> {
     if (interaction.deferred || interaction.replied) {
         await interaction.editReply({ content }).catch(() => undefined);
         return;
@@ -272,19 +317,73 @@ async function replyPrivate(interaction: ButtonInteraction | ModalSubmitInteract
     await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => undefined);
 }
 
+async function showMosPage(interaction: ButtonInteraction, page: number, update: boolean): Promise<void> {
+    if (!inTicketCenter(interaction)) {
+        await replyPrivate(interaction, "Open this form from Ticket Center.");
+        return;
+    }
+    const payload = await mosPagePayload(page);
+    if (!payload) {
+        await replyPrivate(interaction, "No MOS options are available right now.");
+        return;
+    }
+    if (update) {
+        await interaction.update(payload);
+        return;
+    }
+    await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+}
+
 export async function handleTrainingRequestButton(interaction: ButtonInteraction): Promise<void> {
+    if (interaction.customId.startsWith(MOS_PAGE_PREFIX)) {
+        const page = Number(interaction.customId.slice(MOS_PAGE_PREFIX.length));
+        if (!Number.isInteger(page) || page < 0) return;
+        try {
+            await showMosPage(interaction, page, true);
+        } catch (err) {
+            Logger.logError("TrainingRequest", err);
+            await replyPrivate(interaction, publicError(err));
+        }
+        return;
+    }
+
     if (!interaction.customId.startsWith(OPEN_PREFIX)) return;
     const kind = interaction.customId.slice(OPEN_PREFIX.length);
     if (!isTrainingKind(kind)) return;
 
-    if (!interaction.guild || interaction.channelId !== TICKET_CENTER_CHANNEL_ID) {
+    if (!inTicketCenter(interaction)) {
         await replyPrivate(interaction, "Open this form from Ticket Center.");
         return;
     }
 
     try {
+        if (kind === "MOS") {
+            await showMosPage(interaction, 0, false);
+            return;
+        }
         const modal = await buildModal(kind);
         await interaction.showModal(modal);
+    } catch (err) {
+        Logger.logError("TrainingRequest", err);
+        await replyPrivate(interaction, publicError(err));
+    }
+}
+
+export async function handleTrainingRequestMosSelect(interaction: StringSelectMenuInteraction): Promise<void> {
+    if (!interaction.customId.startsWith(MOS_SELECT_PREFIX)) return;
+    if (!inTicketCenter(interaction)) {
+        await replyPrivate(interaction, "Open this form from Ticket Center.");
+        return;
+    }
+    try {
+        const chosen = interaction.values[0] ?? "";
+        const canonical = canonicalMos(await listTrainableMos(), chosen);
+        if (!canonical) {
+            await replyPrivate(interaction, "Pick a MOS from the list.");
+            return;
+        }
+        rememberMos(interaction.user.id, canonical);
+        await interaction.showModal(await buildModal("MOS"));
     } catch (err) {
         Logger.logError("TrainingRequest", err);
         await replyPrivate(interaction, publicError(err));
@@ -295,14 +394,6 @@ function firstSelect(interaction: ModalSubmitInteraction, customId: string): str
     const value = interaction.fields.getStringSelectValues(customId)[0];
     if (!value) throw new Error("Choose an option from the list.");
     return value;
-}
-
-function optionalSelect(interaction: ModalSubmitInteraction, customId: string): string | null {
-    try {
-        return interaction.fields.getStringSelectValues(customId)[0] ?? null;
-    } catch {
-        return null;
-    }
 }
 
 function resolveSubject(
@@ -327,11 +418,9 @@ function resolveSubject(
         return subject;
     }
 
-    const primary = firstSelect(interaction, "mos");
-    const extra = optionalSelect(interaction, "mos_more");
-    const chosen = extra && extra !== ABOVE ? extra : primary;
-    if (chosen === MORE) throw new Error("Pick an MOS from the second list.");
-    const canonical = mosNames.find((name) => name.toLowerCase() === chosen.toLowerCase());
+    const chosen = takeMos(interaction.user.id);
+    if (!chosen) throw new Error("Pick an MOS from the list again. That choice expired.");
+    const canonical = canonicalMos(mosNames, chosen);
     if (!canonical) throw new Error("Pick a MOS from the list.");
     return canonical;
 }
@@ -355,7 +444,7 @@ export async function handleTrainingRequestModal(
     const kind = interaction.customId.slice(MODAL_PREFIX.length);
     if (!isTrainingKind(kind)) return;
 
-    if (!interaction.guild || interaction.channelId !== TICKET_CENTER_CHANNEL_ID) {
+    if (!inTicketCenter(interaction)) {
         await replyPrivate(interaction, "Open this form from Ticket Center.");
         return;
     }
@@ -374,33 +463,37 @@ export async function handleTrainingRequestModal(
             throw new Error("Keep the preferred time under 80 characters.");
         }
 
-        const linked = await findSiteUser(interaction.user.id);
-        const playerName = linked?.playerName?.trim() || requesterName(interaction);
-        const created = await insertTrainingRequest({
-            userId: linked?.id ?? null,
-            discordId: interaction.user.id,
-            playerName,
-            kind,
-            subject,
-            preferredWhen: preferredRaw || null,
-            details,
-        });
+        const lockdown = await trainingLockdownMessage(interaction.user.id);
+        if (lockdown) throw new Error(lockdown);
+
+        const gate = await submissionGate(interaction.user.id, kind);
+        if (gate.action === "deny") throw new Error(gate.message);
+        const resent = gate.action === "retry";
+
+        let requestId: string;
+        if (gate.action === "retry") {
+            requestId = gate.id;
+        } else {
+            const linked = await findSiteUser(interaction.user.id);
+            const playerName = linked?.playerName?.trim() || requesterName(interaction);
+            const created = await insertTrainingRequest({
+                userId: linked?.id ?? null,
+                discordId: interaction.user.id,
+                playerName,
+                kind,
+                subject,
+                preferredWhen: preferredRaw || null,
+                details,
+            });
+            requestId = created.id;
+        }
 
         let notified = false;
         try {
             const channel = await resolveS3Channel(client);
             if (channel) {
-                await postTrainingRequestNotice(channel, {
-                    id: created.id,
-                    kind,
-                    subject,
-                    playerName,
-                    discordId: interaction.user.id,
-                    preferredWhen: preferredRaw || null,
-                    details,
-                    source: "DISCORD",
-                });
-                notified = true;
+                const delivery = await deliverTrainingNotice(channel, requestId);
+                notified = delivery === "sent" || delivery === "duplicate";
             }
         } catch (err) {
             Logger.logError("TrainingRequest", err);
@@ -408,7 +501,9 @@ export async function handleTrainingRequestModal(
 
         await interaction.editReply({
             content: notified
-                ? "Request submitted. Trainers have been notified in S3-training."
+                ? resent
+                    ? "Your saved request is with trainers in S3-training."
+                    : "Request submitted. Trainers have been notified in S3-training."
                 : "Request submitted and saved. The S3-training notification could not be sent.",
         });
     } catch (err) {

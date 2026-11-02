@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
-import { randomBytes, timingSafeEqual } from 'crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { ConfigLoader } from '../base/classes/ConfigLoader.js';
@@ -7,7 +7,7 @@ import { Logger } from '../base/classes/Logger.js';
 import type CustomClient from '../base/classes/CustomClient.js';
 import type { IBotSettings } from '../base/interfaces/iConfig.js';
 import { LeaverDischargeService } from '../base/classes/LeaverDischargeService.js';
-import { parseTrainingNotice, postTrainingRequestNotice, resolveS3Channel } from '../base/lib/trainingRequests.js';
+import { deliverTrainingNotice, parseTrainingNoticeId, resolveS3Channel } from '../base/lib/trainingRequests.js';
 
 const MAX_BODY = 64_000;
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -77,11 +77,23 @@ function parseBearer(req: IncomingMessage): string | null {
     return h.slice(7).trim() || null;
 }
 
-function safeComparePassword(a: string, b: string): boolean {
-    const ba = Buffer.from(a, 'utf8');
-    const bb = Buffer.from(b, 'utf8');
-    if (ba.length !== bb.length) return false;
-    return timingSafeEqual(ba, bb);
+/** SHA-256 digests are fixed length, so this compare does not leak the secret's length. */
+function safeEqualString(a: string, b: string): boolean {
+    const left = createHash('sha256').update(a, 'utf8').digest();
+    const right = createHash('sha256').update(b, 'utf8').digest();
+    return timingSafeEqual(left, right);
+}
+
+function getTrainingNotifyToken(): string | undefined {
+    const t = process.env.TRAINING_NOTIFY_TOKEN?.trim();
+    return t && t.length > 0 ? t : undefined;
+}
+
+function isTrainingNotifyAuthorized(req: IncomingMessage): boolean {
+    const token = getTrainingNotifyToken();
+    const bearer = parseBearer(req);
+    if (!token || !bearer) return false;
+    return safeEqualString(bearer, token);
 }
 
 /** Lets the admin UI work when opened from `file://` (or another origin) while calling the API on localhost. */
@@ -201,7 +213,7 @@ export function startAdminServer(client: CustomClient): void {
     function isAuthorized(req: IncomingMessage): boolean {
         const b = parseBearer(req);
         if (!b) return false;
-        if (legacyToken !== undefined && b === legacyToken) return true;
+        if (legacyToken !== undefined && safeEqualString(b, legacyToken)) return true;
         return sessionValid(b);
     }
 
@@ -249,7 +261,8 @@ export function startAdminServer(client: CustomClient): void {
         const guild = await client.guilds.fetch(cfg.guildId);
         const member = await guild.members.fetch(discordUserId);
         if (requiredRoleIds.length === 0) {
-            return true;
+            console.warn('[Admin] Discord OAuth denied: set ADMIN_WEB_ALLOWED_ROLE_IDS or permissions.mainOpAdminRoleIds.');
+            return false;
         }
         return requiredRoleIds.some((roleId) => member.roles.cache.has(roleId));
     }
@@ -375,7 +388,7 @@ export function startAdminServer(client: CustomClient): void {
                 const body = parsed as { username?: unknown; password?: unknown };
                 const u = typeof body.username === 'string' ? body.username.trim() : '';
                 const p = typeof body.password === 'string' ? body.password : '';
-                if (u !== loginCreds.user || !safeComparePassword(p, loginCreds.pass)) {
+                if (!safeEqualString(u, loginCreds.user) || !safeEqualString(p, loginCreds.pass)) {
                     sendJson(res, 401, { error: 'Invalid username or password' });
                     return;
                 }
@@ -384,6 +397,54 @@ export function startAdminServer(client: CustomClient): void {
                     sessionToken,
                     expiresInSec: Math.floor(SESSION_MS / 1000),
                 });
+                return;
+            }
+
+            // Training notify uses its own secret. It stays off the admin session so a site
+            // credential cannot discharge leavers, change settings, or download logs.
+            // The admin UI itself stays on localhost until the cloud move.
+            if (req.method === 'POST' && reqUrl.pathname === '/api/training/notify') {
+                if (!getTrainingNotifyToken()) {
+                    sendJson(res, 503, { error: 'Training notify is not configured.' });
+                    return;
+                }
+                if (!isTrainingNotifyAuthorized(req)) {
+                    sendJson(res, 401, { error: 'Unauthorized' });
+                    return;
+                }
+                if (!client.isReady()) {
+                    sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
+                    return;
+                }
+                const raw = await readBody(req);
+                let parsed: unknown;
+                try {
+                    parsed = JSON.parse(raw) as unknown;
+                } catch {
+                    sendJson(res, 400, { error: 'Invalid JSON' });
+                    return;
+                }
+                const noticeId = parseTrainingNoticeId(parsed);
+                if (!noticeId.ok) {
+                    sendJson(res, 400, { error: noticeId.error });
+                    return;
+                }
+                try {
+                    const channel = await resolveS3Channel(client);
+                    if (!channel) {
+                        sendJson(res, 503, { error: 'S3-training channel is not available.' });
+                        return;
+                    }
+                    const delivery = await deliverTrainingNotice(channel, noticeId.id);
+                    if (delivery === 'missing') {
+                        sendJson(res, 404, { error: 'Training request was not found.' });
+                        return;
+                    }
+                    sendJson(res, 200, { ok: true, duplicate: delivery === 'duplicate' });
+                } catch (e) {
+                    Logger.logError('TrainingRequest', e);
+                    sendJson(res, 502, { error: 'Could not post the training notice.' });
+                }
                 return;
             }
 
@@ -405,7 +466,7 @@ export function startAdminServer(client: CustomClient): void {
                     sendJson(res, 401, { error: 'Unauthorized' });
                     return;
                 }
-                if (legacyToken !== undefined && bearer === legacyToken) {
+                if (legacyToken !== undefined && safeEqualString(bearer, legacyToken)) {
                     sendJson(res, 200, { authenticated: true, mode: 'legacy-token', user: null });
                     return;
                 }
@@ -549,40 +610,6 @@ export function startAdminServer(client: CustomClient): void {
                 return;
             }
 
-            if (req.method === 'POST' && reqUrl.pathname === '/api/training/notify') {
-                if (!client.isReady()) {
-                    sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
-                    return;
-                }
-                const raw = await readBody(req);
-                let parsed: unknown;
-                try {
-                    parsed = JSON.parse(raw) as unknown;
-                } catch {
-                    sendJson(res, 400, { error: 'Invalid JSON' });
-                    return;
-                }
-                const notice = parseTrainingNotice(parsed);
-                if (!notice.ok) {
-                    sendJson(res, 400, { error: notice.error });
-                    return;
-                }
-                try {
-                    const channel = await resolveS3Channel(client);
-                    if (!channel) {
-                        sendJson(res, 503, { error: 'S3-training channel is not available.' });
-                        return;
-                    }
-                    await postTrainingRequestNotice(channel, notice.notice);
-                    sendJson(res, 200, { ok: true });
-                } catch (e) {
-                    Logger.logError('TrainingRequest', e);
-                    const msg = e instanceof Error ? e.message : String(e);
-                    sendJson(res, 502, { error: msg });
-                }
-                return;
-            }
-
             if (req.method === 'POST' && reqUrl.pathname === '/api/leaver/discharge') {
                 if (!client.isReady()) {
                     sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
@@ -664,6 +691,11 @@ export function startAdminServer(client: CustomClient): void {
         }
         if (legacyToken) {
             console.log('[Admin] Legacy ADMIN_WEB_TOKEN bearer is also accepted.');
+        }
+        if (getTrainingNotifyToken()) {
+            console.log('[Admin] POST /api/training/notify accepts TRAINING_NOTIFY_TOKEN only.');
+        } else {
+            console.log('[Admin] TRAINING_NOTIFY_TOKEN is unset. Website training pings are disabled.');
         }
     });
 }
