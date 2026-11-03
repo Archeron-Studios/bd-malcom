@@ -110,15 +110,66 @@ const SKIPPED_EMBED_CHUNK = 12;
 async function cacheAllGuildMembers(guild: Guild): Promise<void> {
     let after: string | undefined;
     let pages = 0;
+    let listed = 0;
     while (pages < 50) {
         const page = await guild.members.list(after ? { limit: 1000, after } : { limit: 1000 });
         pages++;
+        listed += page.size;
         if (page.size < 1000) break;
         const last = page.last();
         if (!last || last.id === after) break;
         after = last.id;
     }
-    console.log(`[RoleSync] Guild members cached: ${guild.members.cache.size} (${pages} page(s)).`);
+    console.log(
+        `[RoleSync] Listed ${listed} members over HTTP; cache now ${guild.members.cache.size} (${pages} page(s)).`,
+    );
+}
+
+function isUnknownGuildMember(err: unknown): boolean {
+    if (!err || typeof err !== "object" || !("code" in err)) return false;
+    const code = (err as { code: unknown }).code;
+    return code === 10007 || code === 10013;
+}
+
+/**
+ * Bulk member list can come back short. Fetch any service-record id that is still missing
+ * so a partial cache is not reported as "not in guild".
+ */
+async function ensureServiceMembersCached(guild: Guild, discordIds: readonly string[]): Promise<void> {
+    await guild.roles.fetch();
+    await cacheAllGuildMembers(guild);
+
+    const missing = [...new Set(discordIds.map((id) => id.trim()).filter((id) => id && !guild.members.cache.has(id)))];
+    if (missing.length === 0) return;
+
+    console.log(`[RoleSync] Fetching ${missing.length} members missing from the bulk list.`);
+    const concurrency = 8;
+    for (let i = 0; i < missing.length; i += concurrency) {
+        const slice = missing.slice(i, i + concurrency);
+        await Promise.all(
+            slice.map(async (id) => {
+                try {
+                    await guild.members.fetch({ user: id, force: true });
+                } catch (err) {
+                    if (!isUnknownGuildMember(err)) {
+                        console.error(`[RoleSync] Failed to fetch member ${id}:`, err);
+                    }
+                }
+            }),
+        );
+    }
+}
+
+/** Role ids the member actually holds. `roles.cache` drops any id whose Role object is not cached. */
+function heldRoleIds(member: GuildMember): Set<string> {
+    const ids = new Set<string>();
+    const raw = (member as unknown as { _roles?: readonly string[] })._roles;
+    if (raw) {
+        for (const id of raw) ids.add(id);
+    }
+    for (const id of member.roles.cache.keys()) ids.add(id);
+    ids.delete(member.guild.id);
+    return ids;
 }
 
 /** Lines like: `Corporal · John Doe (<@123>)` — chunk for Discord embed description limits. */
@@ -190,7 +241,6 @@ export class RoleSyncService {
 
     async syncAllRoles(mode: MemberSyncMode = "full"): Promise<SyncResult> {
         console.log(`[RoleSync] Fetching all guild members (mode=${mode})...`);
-        await cacheAllGuildMembers(this.guild);
 
         if (mode !== "roles") {
             const me = this.guild.members.me;
@@ -230,6 +280,10 @@ export class RoleSyncService {
         });
 
         console.log(`[RoleSync] Found ${serviceRecords.length} service records to process.`);
+        await ensureServiceMembersCached(
+            this.guild,
+            serviceRecords.map((record) => record.DiscordID),
+        );
         let synced = 0;
         let skipped = 0;
         let errors = 0;
@@ -318,7 +372,6 @@ export class RoleSyncService {
      */
     async auditNicknames(): Promise<NicknameAuditResult> {
         console.log("[NameCheck] Fetching guild members...");
-        await cacheAllGuildMembers(this.guild);
 
         const me = this.guild.members.me;
         if (me && !me.permissions.has(PermissionFlagsBits.ManageNicknames)) {
@@ -348,6 +401,11 @@ export class RoleSyncService {
                 },
             },
         });
+
+        await ensureServiceMembersCached(
+            this.guild,
+            serviceRecords.map((record) => record.DiscordID),
+        );
 
         const MISSING_NAME_SAMPLE_CAP = 25;
         let notInGuild = 0;
@@ -511,7 +569,7 @@ export class RoleSyncService {
             }
 
             const managed = this.managedRoleIds;
-            const currentRoleIds = new Set(member.roles.cache.map((r) => r.id));
+            const currentRoleIds = heldRoleIds(member);
 
             toAdd = [...desiredRoleIds].filter((id) => !currentRoleIds.has(id));
             toRemove = [...managed].filter((id) => currentRoleIds.has(id) && !desiredRoleIds.has(id));
