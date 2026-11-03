@@ -197,40 +197,50 @@ export function memberHadSyncReportableChanges(m: MemberSyncResult): boolean {
     );
 }
 
+export function collectMappedRoleIds(mappings: IRoleMappings): string[] {
+    const ids = new Set<string>();
+    const allMaps = [
+        mappings.assignments,
+        mappings.ranks,
+        mappings.mos,
+        mappings.trainedMOS,
+        mappings.sshops,
+        mappings.timezones ?? {},
+        mappings.websiteRoles ?? {},
+    ];
+
+    for (const roleId of mappings.defaultRoles ?? []) {
+        if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") ids.add(roleId);
+    }
+
+    for (const map of allMaps) {
+        for (const value of Object.values(map)) {
+            const roleIds = Array.isArray(value) ? value : [value];
+            for (const roleId of roleIds) {
+                if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") ids.add(roleId);
+            }
+        }
+    }
+    return [...ids];
+}
+
+/** How many mapped role ids exist on this server. Role ids belong to one server, so this identifies it. */
+export async function countMappedRolesOnGuild(guild: Guild, roleIds: readonly string[]): Promise<number> {
+    await guild.roles.fetch();
+    let found = 0;
+    for (const id of roleIds) {
+        if (guild.roles.cache.has(id)) found++;
+    }
+    return found;
+}
+
 export class RoleSyncService {
     private guild: Guild;
     private mappings: IRoleMappings;
     private nicknameSync: INicknameSyncSettings;
 
     private get managedRoleIds(): Set<string> {
-        const ids = new Set<string>();
-        const allMaps = [
-            this.mappings.assignments,
-            this.mappings.ranks,
-            this.mappings.mos,
-            this.mappings.trainedMOS,
-            this.mappings.sshops,
-            this.mappings.timezones ?? {},
-            this.mappings.websiteRoles ?? {},
-        ];
-
-        for (const roleId of this.mappings.defaultRoles ?? []) {
-            if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
-                ids.add(roleId);
-            }
-        }
-
-        for (const map of allMaps) {
-            for (const value of Object.values(map)) {
-                const roleIds = Array.isArray(value) ? value : [value];
-                for (const roleId of roleIds) {
-                    if (roleId && roleId !== "DISCORD_ROLE_ID_HERE") {
-                        ids.add(roleId);
-                    }
-                }
-            }
-        }
-        return ids;
+        return new Set(collectMappedRoleIds(this.mappings));
     }
 
     constructor(guild: Guild, mappings: IRoleMappings, nicknameSync?: INicknameSyncSettings) {
@@ -284,6 +294,16 @@ export class RoleSyncService {
             this.guild,
             serviceRecords.map((record) => record.DiscordID),
         );
+        const managedRoles = this.managedRoleIds;
+        const missingOnGuild = [...managedRoles].filter((id) => !this.guild.roles.cache.has(id)).length;
+        Logger.logEvent("MemberSync", `Sync target [mode=${mode}]`, {
+            guildId: this.guild.id,
+            guildName: this.guild.name,
+            memberCache: this.guild.members.cache.size,
+            serviceRecords: serviceRecords.length,
+            managedRoles: managedRoles.size,
+            managedRolesMissingOnGuild: missingOnGuild,
+        });
         let synced = 0;
         let skipped = 0;
         let errors = 0;
@@ -571,8 +591,10 @@ export class RoleSyncService {
             const managed = this.managedRoleIds;
             const currentRoleIds = heldRoleIds(member);
 
-            toAdd = [...desiredRoleIds].filter((id) => !currentRoleIds.has(id));
-            toRemove = [...managed].filter((id) => currentRoleIds.has(id) && !desiredRoleIds.has(id));
+            toAdd = [...desiredRoleIds].filter((id) => !currentRoleIds.has(id) && this.guild.roles.cache.has(id));
+            toRemove = [...managed].filter(
+                (id) => currentRoleIds.has(id) && !desiredRoleIds.has(id) && this.guild.roles.cache.has(id),
+            );
 
             if (toAdd.length > 0) {
                 await member.roles.add(toAdd, "BD Malcom role sync");

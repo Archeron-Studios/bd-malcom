@@ -1,9 +1,9 @@
-import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits, MessageFlags, Partials, TextChannel } from "discord.js"
+import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits, Guild, MessageFlags, Partials, TextChannel } from "discord.js"
 import type { Message, PartialMessage } from "discord.js";
 import type ICustomClient from "../interfaces/iCustomClient.js";
 import type { IConfig } from "../interfaces/iConfig.js";
 import { ConfigLoader } from "./ConfigLoader.js";
-import { RoleSyncService } from "./RoleSyncService.js";
+import { collectMappedRoleIds, countMappedRolesOnGuild, RoleSyncService } from "./RoleSyncService.js";
 import { registerCommands } from "../commands/registerCommands.js";
 import { handleUploadPbo, handleSendPbo, handleSendPboAutocomplete, handleUploadPboInfoButton } from "../commands/handlers/uploadPboCommand.js";
 import { archeronPanelUrl } from "../lib/archeronPanel.js";
@@ -1089,9 +1089,48 @@ export default class CustomClient extends Client implements ICustomClient {
         }
     }
 
+    /**
+     * BD_GUILD_ID is the configured server. Mapped role ids exist on only one server, so when
+     * that id points at a different server the scheduled sync follows the roles instead.
+     */
+    private async guildForScheduledRoleSync(): Promise<Guild> {
+        const configured = await this.guilds.fetch(this.config.guildId);
+        const mapped = collectMappedRoleIds(this.config.roleMappings);
+        if (mapped.length === 0) return configured;
+
+        const configuredHits = await countMappedRolesOnGuild(configured, mapped);
+        if (configuredHits * 2 >= mapped.length) return configured;
+
+        let best: Guild | null = null;
+        let bestHits = configuredHits;
+        for (const guild of this.guilds.cache.values()) {
+            if (guild.id === configured.id) continue;
+            const hits = await countMappedRolesOnGuild(guild, mapped);
+            if (hits > bestHits) {
+                best = guild;
+                bestHits = hits;
+            }
+        }
+
+        if (best && bestHits * 2 >= mapped.length) {
+            Logger.logEvent("RoleSync", "Scheduled sync is using the server that has the mapped roles", {
+                configuredGuildId: configured.id,
+                configuredGuildName: configured.name,
+                syncGuildId: best.id,
+                syncGuildName: best.name,
+                mappedRoles: mapped.length,
+                configuredHits,
+                syncHits: bestHits,
+            });
+            return best;
+        }
+
+        return configured;
+    }
+
     private async syncRoles(channel: TextChannel | null): Promise<void> {
         try {
-            const guild = await this.guilds.fetch(this.config.guildId);
+            const guild = await this.guildForScheduledRoleSync();
             const roleSync = new RoleSyncService(guild, this.config.roleMappings, this.config.nicknameSync);
 
             console.log("[RoleSync] Starting role sync...");
@@ -1102,6 +1141,8 @@ export default class CustomClient extends Client implements ICustomClient {
             const nickFailed = result.memberResults.filter((m) => m.nicknameSyncFailed).length;
             const roleRows = result.memberResults.filter((m) => m.rolesAdded.length > 0 || m.rolesRemoved.length > 0).length;
             Logger.logEvent("AutoSync", "Scheduled member sync finished", {
+                guildId: guild.id,
+                guildName: guild.name,
                 synced: result.synced,
                 skipped: result.skipped,
                 errors: result.errors,
@@ -1123,9 +1164,10 @@ export default class CustomClient extends Client implements ICustomClient {
         } catch (err) {
             console.error("[RoleSync] Failed to run role sync:", err);
             if (channel) {
+                const msg = err instanceof Error ? err.message : String(err);
                 const errorEmbed = new EmbedBuilder()
                     .setTitle("⚠️ Role Sync Failed")
-                    .setDescription("An error occurred while syncing roles. Check logs for details.")
+                    .setDescription(msg.length > 500 ? `${msg.slice(0, 497)}...` : msg)
                     .setColor(0xff0000)
                     .setTimestamp();
                 await channel.send({ embeds: [errorEmbed] }).catch(() => {});
