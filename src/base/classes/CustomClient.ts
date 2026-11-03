@@ -1098,21 +1098,27 @@ export default class CustomClient extends Client implements ICustomClient {
             const result = await roleSync.syncAllRoles("full");
             console.log(`[RoleSync] Complete — synced: ${result.synced}, skipped: ${result.skipped}, errors: ${result.errors}`);
 
+            const nickUpdated = result.memberResults.filter((m) => m.nicknameChanged).length;
+            const nickFailed = result.memberResults.filter((m) => m.nicknameSyncFailed).length;
+            const roleRows = result.memberResults.filter((m) => m.rolesAdded.length > 0 || m.rolesRemoved.length > 0).length;
             Logger.logEvent("AutoSync", "Scheduled member sync finished", {
                 synced: result.synced,
                 skipped: result.skipped,
                 errors: result.errors,
                 nicknameErrors: result.nicknameErrors,
-                nickUpdated: result.memberResults.filter((m) => m.nicknameChanged).length,
+                nickUpdated,
                 nickSkippedBlocked: result.memberResults.filter((m) => m.nicknameApplySkipped).length,
-                roleRows: result.memberResults.filter((m) => m.rolesAdded.length || m.rolesRemoved.length).length,
+                roleRows,
             });
 
-            if (channel) {
+            const worthPosting = result.errors > 0 || nickFailed > 0 || nickUpdated > 0 || roleRows > 0;
+            if (channel && worthPosting) {
                 await postMemberSyncReport(channel, result, {
                     summaryTitle: "Member sync complete",
                     syncModeLabel: "Mode: roles + nicknames (scheduled)",
                 });
+            } else if (channel) {
+                console.log("[RoleSync] No role, nickname, or error changes. Scheduled report stays in the bot log.");
             }
         } catch (err) {
             console.error("[RoleSync] Failed to run role sync:", err);
