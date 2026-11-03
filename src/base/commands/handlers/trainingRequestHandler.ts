@@ -1,13 +1,14 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "fs";
 import { dirname, resolve } from "path";
-import { LabelBuilder } from "@discordjs/builders";
+// ModalBuilder has to come from this package, same as LabelBuilder.
+// discord.js loads the CommonJS build, and its validator rejects the ESM labels.
+import { LabelBuilder, ModalBuilder } from "@discordjs/builders";
 import {
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
     EmbedBuilder,
     MessageFlags,
-    ModalBuilder,
     StringSelectMenuBuilder,
     TextChannel,
     TextInputStyle,
