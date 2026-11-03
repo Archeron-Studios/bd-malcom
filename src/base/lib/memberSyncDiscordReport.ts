@@ -1,5 +1,4 @@
 import { EmbedBuilder, type TextChannel } from "discord.js";
-import { chunkSkippedMemberEmbedDescriptions } from "../classes/RoleSyncService.js";
 import type {
     MemberSyncResult,
     NicknameAuditMemberRow,
@@ -36,8 +35,9 @@ export function formatRoleOnlyDiscordBlock(m: MemberSyncResult): string {
 const ROLE_EMBED_CHUNK = 10;
 
 /**
- * Posts summary (including nickname counts only), skipped list, then role detail embed(s).
- * Per-member nickname before/after is written to log files via {@link Logger} in RoleSyncService, not here.
+ * Posts the sync summary, then role-change detail.
+ * People who are not in the server stay as a count here. Their names are written to the bot log
+ * by RoleSyncService, so a scheduled run cannot fill the channel with the full skipped list.
  */
 export async function postMemberSyncReport(
     channel: TextChannel,
@@ -66,28 +66,13 @@ export async function postMemberSyncReport(
         .setTimestamp();
 
     if (options.syncModeLabel) {
-        summary.setFooter({ text: `${options.syncModeLabel} · Nickname before/after: see bot log file` });
+        const skippedNote = result.skipped > 0 ? " · Not-in-guild names: bot log" : "";
+        summary.setFooter({ text: `${options.syncModeLabel} · Nickname before/after: see bot log file${skippedNote}` });
     } else {
         summary.setFooter({ text: "Nickname before/after: see bot log file" });
     }
 
     await channel.send({ embeds: [summary] });
-
-    const skippedChunks = chunkSkippedMemberEmbedDescriptions(result.skippedMembers ?? []);
-    for (let i = 0; i < skippedChunks.length; i++) {
-        const chunkText = skippedChunks[i] ?? "";
-        const title =
-            skippedChunks.length === 1
-                ? "Skipped (not in guild)"
-                : `Skipped (not in guild) — part ${i + 1}/${skippedChunks.length}`;
-        const skippedEmbed = new EmbedBuilder()
-            .setTitle(title)
-            .setDescription(chunkText)
-            .setColor(0x95a5a6)
-            .setFooter({ text: "Rank · site name · Discord mention" })
-            .setTimestamp();
-        await channel.send({ embeds: [skippedEmbed] });
-    }
 
     const roleMembers = result.memberResults.filter(memberHadRoleReportableChanges);
     if (roleMembers.length > 0) {

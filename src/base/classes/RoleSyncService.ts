@@ -103,6 +103,24 @@ export interface SyncResult {
 
 const SKIPPED_EMBED_CHUNK = 12;
 
+/**
+ * Discord's gateway member request can resolve after the first small chunk and leave the
+ * rest of the server uncached. Listing over HTTP returns every member before the sync runs.
+ */
+async function cacheAllGuildMembers(guild: Guild): Promise<void> {
+    let after: string | undefined;
+    let pages = 0;
+    while (pages < 50) {
+        const page = await guild.members.list(after ? { limit: 1000, after } : { limit: 1000 });
+        pages++;
+        if (page.size < 1000) break;
+        const last = page.last();
+        if (!last || last.id === after) break;
+        after = last.id;
+    }
+    console.log(`[RoleSync] Guild members cached: ${guild.members.cache.size} (${pages} page(s)).`);
+}
+
 /** Lines like: `Corporal · John Doe (<@123>)` — chunk for Discord embed description limits. */
 export function chunkSkippedMemberEmbedDescriptions(skipped: SkippedMemberInfo[]): string[] {
     if (skipped.length === 0) return [];
@@ -172,8 +190,7 @@ export class RoleSyncService {
 
     async syncAllRoles(mode: MemberSyncMode = "full"): Promise<SyncResult> {
         console.log(`[RoleSync] Fetching all guild members (mode=${mode})...`);
-        await this.guild.members.fetch();
-        console.log(`[RoleSync] Guild members cached.`);
+        await cacheAllGuildMembers(this.guild);
 
         if (mode !== "roles") {
             const me = this.guild.members.me;
@@ -226,7 +243,7 @@ export class RoleSyncService {
 
             const batchPromises = batch.map(async (record: (typeof serviceRecords)[number]) => {
                 try {
-                    const discordUserId = record.DiscordID;
+                    const discordUserId = record.DiscordID.trim();
 
                     const member = this.guild.members.cache.get(discordUserId);
                     if (!member) {
@@ -301,8 +318,7 @@ export class RoleSyncService {
      */
     async auditNicknames(): Promise<NicknameAuditResult> {
         console.log("[NameCheck] Fetching guild members...");
-        await this.guild.members.fetch();
-        console.log("[NameCheck] Guild members cached.");
+        await cacheAllGuildMembers(this.guild);
 
         const me = this.guild.members.me;
         if (me && !me.permissions.has(PermissionFlagsBits.ManageNicknames)) {
@@ -347,7 +363,7 @@ export class RoleSyncService {
         const missingPlayerNameRows: NicknameAuditMemberRow[] = [];
 
         for (const record of serviceRecords) {
-            const member = this.guild.members.cache.get(record.DiscordID);
+            const member = this.guild.members.cache.get(record.DiscordID.trim());
             if (!member) {
                 notInGuild++;
                 continue;
