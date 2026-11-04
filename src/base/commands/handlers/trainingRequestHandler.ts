@@ -428,6 +428,9 @@ function publicError(err: unknown): string {
     if (/bd_f_training|P2021|does not exist/i.test(msg)) {
         return "Training requests are not set up in the database yet.";
     }
+    if (/42501|permission denied/i.test(msg)) {
+        return "The bot is not allowed to save training requests in the database yet.";
+    }
     if (err instanceof Error && msg.length < 180 && !/prisma|invalid invocation/i.test(msg)) {
         return msg;
     }

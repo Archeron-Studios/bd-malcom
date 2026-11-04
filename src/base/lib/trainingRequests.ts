@@ -106,25 +106,36 @@ export type LinkedSiteUser = {
     role: string[];
 };
 
+function isPermissionDenied(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return /42501|permission denied/i.test(msg);
+}
+
 async function findLinkedSiteUser(db: DbClient, discordId: string): Promise<LinkedSiteUser | null> {
     const byDiscord = await db.user.findUnique({
         where: { discordId },
         select: { id: true, role: true, bd_core: { select: { Playername: true } } },
     });
     if (byDiscord) {
-        return { id: byDiscord.id, playerName: byDiscord.bd_core?.Playername ?? null, role: byDiscord.role };
+        return { id: byDiscord.id, playerName: byDiscord.bd_core?.Playername ?? null, role: byDiscord.role ?? [] };
     }
 
-    const account = await db.account.findUnique({
-        where: { providerAccountId: discordId },
-        select: { User: { select: { id: true, role: true, bd_core: { select: { Playername: true } } } } },
-    });
-    if (!account?.User) return null;
-    return {
-        id: account.User.id,
-        playerName: account.User.bd_core?.Playername ?? null,
-        role: account.User.role,
-    };
+    // The bot role can read User, not Account. A denied Account lookup must not abort the request.
+    try {
+        const account = await db.account.findUnique({
+            where: { providerAccountId: discordId },
+            select: { User: { select: { id: true, role: true, bd_core: { select: { Playername: true } } } } },
+        });
+        if (!account?.User) return null;
+        return {
+            id: account.User.id,
+            playerName: account.User.bd_core?.Playername ?? null,
+            role: account.User.role ?? [],
+        };
+    } catch (err) {
+        if (isPermissionDenied(err)) return null;
+        throw err;
+    }
 }
 
 export async function findSiteUser(discordId: string): Promise<LinkedSiteUser | null> {
@@ -333,8 +344,9 @@ function lockdownDenial(row: LockdownRow | undefined, linked: LinkedSiteUser | n
     if (row.dateStart && now < new Date(row.dateStart)) return null;
     if (row.dateEnd && now > new Date(row.dateEnd)) return null;
     if (!linked) return null;
-    if (linked.role.some((role) => LOCKDOWN_BYPASS_ROLES.has(role))) return null;
-    if (!linked.role.some((role) => LOCKDOWN_MEMBER_ROLES.has(role))) return null;
+    const roles = linked.role ?? [];
+    if (roles.some((role) => LOCKDOWN_BYPASS_ROLES.has(role))) return null;
+    if (!roles.some((role) => LOCKDOWN_MEMBER_ROLES.has(role))) return null;
     return "Site is in lockdown — you cannot submit a training request right now.";
 }
 
@@ -343,12 +355,17 @@ async function readLockdownRow(db: DbClient): Promise<LockdownRow | undefined> {
         SELECT to_regclass('bd_site_lockdown')::text AS reg
     `;
     if (!registered[0]?.reg) return undefined;
-    const rows = await db.$queryRaw<LockdownRow[]>`
-        SELECT enabled, "blockMemberAccess", "dateStart", "dateEnd"
-        FROM bd_site_lockdown
-        WHERE id = 1
-    `;
-    return rows[0];
+    try {
+        const rows = await db.$queryRaw<LockdownRow[]>`
+            SELECT enabled, "blockMemberAccess", "dateStart", "dateEnd"
+            FROM bd_site_lockdown
+            WHERE id = 1
+        `;
+        return rows[0];
+    } catch (err) {
+        if (isPermissionDenied(err)) return undefined;
+        throw err;
+    }
 }
 
 /**
@@ -375,7 +392,9 @@ export type TrainingSubmission =
     | { action: "created"; id: string; notice: TrainingNotice };
 
 /**
- * Lockdown, the open/cooldown gate, the linked site user, and the insert commit together.
+ * The linked user and lockdown are read before the insert transaction.
+ * A denied Account or lockdown read must not abort that transaction.
+ * The open-request gate and the insert still commit together.
  * The Discord trainer ping stays outside this transaction.
  */
 export async function submitTrainingRequest(input: {
@@ -386,11 +405,11 @@ export async function submitTrainingRequest(input: {
     preferredWhen: string | null;
     details: string;
 }): Promise<TrainingSubmission> {
-    return prisma.$transaction(async (tx) => {
-        const linked = await findLinkedSiteUser(tx, input.discordId);
-        const lockdown = lockdownDenial(await readLockdownRow(tx), linked);
-        if (lockdown) return { action: "deny", message: lockdown };
+    const linked = await findLinkedSiteUser(prisma, input.discordId);
+    const lockdown = lockdownDenial(await readLockdownRow(prisma), linked);
+    if (lockdown) return { action: "deny", message: lockdown };
 
+    return prisma.$transaction(async (tx) => {
         const gate = gateFromRows(await loadGateRows(tx, input.discordId, input.kind));
         if (gate.action === "deny") return gate;
         if (gate.action === "retry") return gate;
