@@ -7,7 +7,13 @@ import { Logger } from '../base/classes/Logger.js';
 import type CustomClient from '../base/classes/CustomClient.js';
 import type { IBotSettings } from '../base/interfaces/iConfig.js';
 import { LeaverDischargeService } from '../base/classes/LeaverDischargeService.js';
-import { deliverTrainingNotice, parseTrainingNoticeId, resolveS3Channel } from '../base/lib/trainingRequests.js';
+import {
+    deliverTrainingDm,
+    deliverTrainingNotice,
+    parseTrainingDm,
+    parseTrainingNoticeId,
+    resolveS3Channel,
+} from '../base/lib/trainingRequests.js';
 
 const MAX_BODY = 64_000;
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -448,6 +454,47 @@ export function startAdminServer(client: CustomClient): void {
                 return;
             }
 
+            // Same narrow token as the channel ping. This only DMs the message text.
+            if (req.method === 'POST' && reqUrl.pathname === '/api/training/dm') {
+                if (!getTrainingNotifyToken()) {
+                    sendJson(res, 503, { error: 'Training notify is not configured.' });
+                    return;
+                }
+                if (!isTrainingNotifyAuthorized(req)) {
+                    sendJson(res, 401, { error: 'Unauthorized' });
+                    return;
+                }
+                if (!client.isReady()) {
+                    sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
+                    return;
+                }
+                const raw = await readBody(req);
+                let parsed: unknown;
+                try {
+                    parsed = JSON.parse(raw) as unknown;
+                } catch {
+                    sendJson(res, 400, { error: 'Invalid JSON' });
+                    return;
+                }
+                const dm = parseTrainingDm(parsed);
+                if (!dm.ok) {
+                    sendJson(res, 400, { error: dm.error });
+                    return;
+                }
+                try {
+                    const delivery = await deliverTrainingDm(client, dm.discordId, dm.content);
+                    if (delivery === 'missing') {
+                        sendJson(res, 404, { error: 'Discord user was not found.' });
+                        return;
+                    }
+                    sendJson(res, 200, { ok: true, delivered: delivery === 'sent' });
+                } catch (e) {
+                    Logger.logError('TrainingRequest', e);
+                    sendJson(res, 502, { error: 'Could not send the training message.' });
+                }
+                return;
+            }
+
             if (!isAuthorized(req)) {
                 sendJson(res, 401, { error: 'Unauthorized' });
                 return;
@@ -693,7 +740,7 @@ export function startAdminServer(client: CustomClient): void {
             console.log('[Admin] Legacy ADMIN_WEB_TOKEN bearer is also accepted.');
         }
         if (getTrainingNotifyToken()) {
-            console.log('[Admin] POST /api/training/notify accepts TRAINING_NOTIFY_TOKEN only.');
+            console.log('[Admin] POST /api/training/notify and /api/training/dm accept TRAINING_NOTIFY_TOKEN only.');
         } else {
             console.log('[Admin] TRAINING_NOTIFY_TOKEN is unset. Website training pings are disabled.');
         }

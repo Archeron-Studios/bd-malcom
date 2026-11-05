@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, resolve } from "path";
 import { Prisma } from "@prisma/client";
-import { EmbedBuilder, TextChannel, type Client } from "discord.js";
+import { DiscordAPIError, EmbedBuilder, TextChannel, type Client } from "discord.js";
 import { ConfigLoader } from "../classes/ConfigLoader.js";
 import prisma from "../classes/Database.js";
 
@@ -215,6 +215,51 @@ function readString(value: unknown, max: number): string | null {
     const trimmed = value.trim();
     if (!trimmed || trimmed.length > max) return null;
     return trimmed;
+}
+
+const DISCORD_SNOWFLAKE = /^\d{17,20}$/;
+const DM_CONTENT_LIMIT = 2000;
+
+/** Website message DMs send the recipient and the text. Status changes do not use this. */
+export function parseTrainingDm(
+    body: unknown,
+): { ok: true; discordId: string; content: string } | { ok: false; error: string } {
+    if (typeof body !== "object" || body === null) {
+        return { ok: false, error: "Expected a JSON object." };
+    }
+    const record = body as { discordId?: unknown; content?: unknown };
+    const discordId = readString(record.discordId, 20);
+    const content = readString(record.content, DM_CONTENT_LIMIT);
+    if (!discordId || !DISCORD_SNOWFLAKE.test(discordId)) {
+        return { ok: false, error: "Missing or invalid Discord user id." };
+    }
+    if (!content) return { ok: false, error: "Missing or invalid message." };
+    return { ok: true, discordId, content };
+}
+
+export type TrainingDmDelivery = "sent" | "closed" | "missing";
+
+/** Sends one direct message. A closed inbox is not an error. */
+export async function deliverTrainingDm(
+    client: Client,
+    discordId: string,
+    content: string,
+): Promise<TrainingDmDelivery> {
+    let user;
+    try {
+        user = await client.users.fetch(discordId);
+    } catch (error) {
+        if (error instanceof DiscordAPIError && error.code === 10013) return "missing";
+        throw error;
+    }
+
+    try {
+        await user.send({ content, allowedMentions: { parse: [] } });
+        return "sent";
+    } catch (error) {
+        if (error instanceof DiscordAPIError && error.code === 50007) return "closed";
+        throw error;
+    }
 }
 
 /** Website notify sends only the saved row id. Discord text comes from `bd_f_training`. */
