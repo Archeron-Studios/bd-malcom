@@ -19,6 +19,12 @@ import {
 } from "discord.js";
 import { Logger } from "../../classes/Logger.js";
 import {
+    preferredDateOptions,
+    preferredHourOptions,
+    preferredMinuteOptions,
+    preferredWhenFromChoices,
+} from "../../lib/preferredWhen.js";
+import {
     deliverTrainingNotice,
     isTrainingKind,
     listTrainableMos,
@@ -69,7 +75,7 @@ function panelPayload() {
             [
                 "Request MOS training, staff training (S1–S5), or unit and personal training (FTXs, skills, and similar).",
                 "",
-                "Click a button. Only you can see the form. MOS training starts with a list you can page through. The request is saved, and the matching trainer role is pinged in S3-training.",
+                "Click a button. Only you can see the form. Pick a preferred date and Eastern time from the lists, or leave the date blank. MOS training starts with a list you can page through. The request is saved, and the matching trainer role is pinged in S3-training.",
             ].join("\n"),
         )
         .setFooter({ text: PANEL_FOOTER });
@@ -167,20 +173,54 @@ function textLabel(options: {
     });
 }
 
-function selectLabel(
-    label: string,
-    customId: string,
-    placeholder: string,
-    options: Array<{ label: string; value: string }>,
-) {
-    return new LabelBuilder().setLabel(label).setStringSelectMenuComponent((menu) =>
+function selectLabel(options: {
+    label: string;
+    description?: string;
+    customId: string;
+    placeholder: string;
+    required: boolean;
+    choices: Array<{ label: string; value: string; default?: boolean }>;
+}) {
+    const label = new LabelBuilder().setLabel(options.label);
+    if (options.description) label.setDescription(options.description);
+    return label.setStringSelectMenuComponent((menu) =>
         menu
-            .setCustomId(customId)
-            .setPlaceholder(placeholder)
-            .setMinValues(1)
+            .setCustomId(options.customId)
+            .setPlaceholder(options.placeholder)
+            .setRequired(options.required)
+            .setMinValues(options.required ? 1 : 0)
             .setMaxValues(1)
-            .addOptions(options),
+            .addOptions(options.choices),
     );
+}
+
+function whenFields() {
+    return [
+        selectLabel({
+            label: "Preferred date",
+            description: "Optional. The next 25 days. Leave this blank if you have no preference.",
+            customId: "when_date",
+            placeholder: "No preference",
+            required: false,
+            choices: preferredDateOptions(),
+        }),
+        selectLabel({
+            label: "Hour (Eastern)",
+            description: "Used when a date is selected. Starts at 19.",
+            customId: "when_hour",
+            placeholder: "19",
+            required: true,
+            choices: preferredHourOptions(),
+        }),
+        selectLabel({
+            label: "Minute",
+            description: "Quarter hours. Starts at 00.",
+            customId: "when_minute",
+            placeholder: "00",
+            required: true,
+            choices: preferredMinuteOptions(),
+        }),
+    ];
 }
 
 function rememberMos(userId: string, subject: string): void {
@@ -248,14 +288,6 @@ async function buildModal(kind: TrainingKind): Promise<ModalBuilder> {
         kind === "UNIT" ? "Unit / Personal Training" : `${TRAINING_KIND_LABELS[kind]} Request`,
     );
 
-    const preferred = textLabel({
-        label: "Preferred date or time",
-        customId: "preferred",
-        style: TextInputStyle.Short,
-        required: false,
-        maxLength: 80,
-        placeholder: "Saturday 19:00 EST",
-    });
     const details = textLabel({
         label: "Details",
         customId: "details",
@@ -268,13 +300,14 @@ async function buildModal(kind: TrainingKind): Promise<ModalBuilder> {
 
     if (kind === "STAFF") {
         modal.addLabelComponents(
-            selectLabel(
-                "Staff shop",
-                "staff",
-                "S1 through S5",
-                STAFF_SUBJECTS.map((shop) => ({ label: shop.label, value: shop.label })),
-            ),
-            preferred,
+            selectLabel({
+                label: "Staff shop",
+                customId: "staff",
+                placeholder: "S1 through S5",
+                required: true,
+                choices: STAFF_SUBJECTS.map((shop) => ({ label: shop.label, value: shop.label })),
+            }),
+            ...whenFields(),
             details,
         );
         return modal;
@@ -291,13 +324,13 @@ async function buildModal(kind: TrainingKind): Promise<ModalBuilder> {
                 maxLength: 80,
                 placeholder: "Night FTX, radio skills, CQB",
             }),
-            preferred,
+            ...whenFields(),
             details,
         );
         return modal;
     }
 
-    modal.addLabelComponents(preferred, details);
+    modal.addLabelComponents(...whenFields(), details);
     return modal;
 }
 
@@ -388,6 +421,14 @@ export async function handleTrainingRequestMosSelect(interaction: StringSelectMe
     }
 }
 
+function selectValue(interaction: ModalSubmitInteraction, customId: string): string | null {
+    try {
+        return interaction.fields.getStringSelectValues(customId)[0] ?? null;
+    } catch {
+        return null;
+    }
+}
+
 function firstSelect(interaction: ModalSubmitInteraction, customId: string): string {
     const value = interaction.fields.getStringSelectValues(customId)[0];
     if (!value) throw new Error("Choose an option from the list.");
@@ -459,17 +500,18 @@ export async function handleTrainingRequestModal(
         if (details.length < 5 || details.length > 1000) {
             throw new Error("Add a short description of what you need trained.");
         }
-        const preferredRaw = interaction.fields.getTextInputValue("preferred").trim();
-        if (preferredRaw.length > 80) {
-            throw new Error("Keep the preferred time under 80 characters.");
-        }
+        const preferredWhen = preferredWhenFromChoices(
+            selectValue(interaction, "when_date"),
+            selectValue(interaction, "when_hour"),
+            selectValue(interaction, "when_minute"),
+        );
 
         const submission = await submitTrainingRequest({
             discordId: interaction.user.id,
             fallbackName: requesterName(interaction),
             kind,
             subject,
-            preferredWhen: preferredRaw || null,
+            preferredWhen,
             details,
         });
         if (submission.action === "deny") throw new Error(submission.message);
