@@ -51,6 +51,7 @@ import {
     handleReactionRoleRemove,
 } from "../commands/handlers/reactionRoleHandler.js";
 import { deleteReactionRolePanels } from "../lib/reactionRoles.js";
+import { sendEloaReturnNotices } from "../lib/eloaReturnNotice.js";
 
 export default class CustomClient extends Client implements ICustomClient {
     config: IConfig;
@@ -62,6 +63,7 @@ export default class CustomClient extends Client implements ICustomClient {
     private mainOpScheduleGeneration = 0;
     private syncRunning = false;
     private signupPurgeIntervalHandle: ReturnType<typeof setInterval> | null = null;
+    private eloaReturnIntervalHandle: ReturnType<typeof setInterval> | null = null;
     private roleSyncInitialTimeout: ReturnType<typeof setTimeout> | null = null;
     private roleSyncIntervalHandle: ReturnType<typeof setInterval> | null = null;
 
@@ -86,6 +88,7 @@ export default class CustomClient extends Client implements ICustomClient {
             this.scheduleRoleSync();
             this.scheduleMainOpPosts();
             this.scheduleSignupPurge(false);
+            this.scheduleEloaReturn(false);
             registerCommands(this.config.token, this.config.clientId, this.config.guildId, this.config)
                 .catch((err) => console.error("[Commands] Failed to re-register commands after config reload:", err));
         }
@@ -767,6 +770,7 @@ export default class CustomClient extends Client implements ICustomClient {
         this.scheduleRoleSync();
         this.scheduleMainOpPosts();
         this.scheduleSignupPurge(true);
+        this.scheduleEloaReturn(true);
 
         const guild = this.guilds.cache.get(this.config.guildId);
         if (guild) {
@@ -794,6 +798,23 @@ export default class CustomClient extends Client implements ICustomClient {
             runFinalize();
         }
         this.signupPurgeIntervalHandle = setInterval(runFinalize, 60 * 60 * 1000);
+    }
+
+    private scheduleEloaReturn(runImmediately = false): void {
+        if (this.eloaReturnIntervalHandle !== null) {
+            clearInterval(this.eloaReturnIntervalHandle);
+            this.eloaReturnIntervalHandle = null;
+        }
+
+        const run = () => {
+            void sendEloaReturnNotices(this).catch((err) => {
+                console.error("[EloaReturn] Failed to check ELOA end dates:", err);
+            });
+        };
+
+        if (runImmediately) run();
+        this.eloaReturnIntervalHandle = setInterval(run, 60 * 60 * 1000);
+        console.log("[EloaReturn] Return DMs check hourly, on the Eastern last day of an ELOA.");
     }
 
     private clearRoleSyncTimers(): void {
