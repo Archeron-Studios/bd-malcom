@@ -12,7 +12,21 @@ export function resolveOpRegion(event: {
     timezone?: string | null;
     serverName?: string | null;
 }): OpRegion | null {
-    return normalizeRegionToken(event.timezone) ?? normalizeRegionToken(event.serverName);
+    // The calendar leaves most ops untagged. The server is the region:
+    // Main Operations Server is the NA main op, EU Operations Server is the EU main op.
+    // That wins over `timezone`, which `/mainop` used to overwrite with the chosen region.
+    return (
+        regionFromServerName(event.serverName) ??
+        normalizeRegionToken(event.timezone) ??
+        normalizeRegionToken(event.serverName)
+    );
+}
+
+function regionFromServerName(raw: string | null | undefined): OpRegion | null {
+    const value = raw?.trim().toLowerCase() ?? "";
+    if (value.startsWith("eu operations")) return "EU";
+    if (value.startsWith("main operations")) return "NA";
+    return null;
 }
 
 function normalizeRegionToken(raw: string | null | undefined): OpRegion | null {

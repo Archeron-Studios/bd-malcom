@@ -143,7 +143,7 @@ function buildCommands(config: IConfig): JsonCommand[] {
             .addStringOption((option) =>
                 option
                     .setName("region")
-                    .setDescription("NA (Alpha Company) or EU (Bravo Company). Tags an untagged op.")
+                    .setDescription("Post the next op for this region. NA is Alpha Company, EU is Bravo Company.")
                     .addChoices(
                         { name: "NA — Alpha Company", value: "NA" },
                         { name: "EU — Bravo Company", value: "EU" },

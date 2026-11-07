@@ -369,18 +369,7 @@ export async function getUpcomingMainOpEvent(): Promise<OpEventSnapshot | null> 
 async function selectMainOpForManualPost(region: OpRegion | null): Promise<OpEventSnapshot | null> {
     const events = await listUpcomingMainOpEvents();
     if (!region) return events[0] ?? null;
-
-    const tagged = events.find((event) => resolveOpRegion(event) === region);
-    if (tagged) return tagged;
-
-    const untagged = events.find((event) => resolveOpRegion(event) === null);
-    if (!untagged) return null;
-
-    await prisma.bd_op_event.update({
-        where: { id: untagged.id },
-        data: { timezone: region },
-    });
-    return { ...untagged, timezone: region };
+    return events.find((event) => resolveOpRegion(event) === region) ?? null;
 }
 
 export async function getUpcomingFunOpEvent(): Promise<OpEventSnapshot | null> {
