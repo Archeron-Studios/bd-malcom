@@ -31,7 +31,10 @@ import { companyScopedAssignmentKey, type CompanyTimezone } from "../../lib/comp
 import {
     announcementsChannelIdForRegion,
     COMPANY_LABEL_BY_REGION,
+    NA_OP_SCHEDULE_TIMEZONE,
     resolveOpRegion,
+    scheduleClockLabel,
+    scheduleTimeZoneForRegion,
     type OpRegion,
 } from "../../lib/opRegion.js";
 
@@ -387,29 +390,38 @@ export async function getUpcomingFunOpEvent(): Promise<OpEventSnapshot | null> {
 }
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-/** Calendar / community ops are scheduled in US Eastern (EST/EDT). */
-const MAINOP_SCHEDULE_TIMEZONE = "America/New_York";
 
-const easternScheduleFormatter = new Intl.DateTimeFormat("en-US", {
-    timeZone: MAINOP_SCHEDULE_TIMEZONE,
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "numeric",
-    minute: "numeric",
-    second: "numeric",
-    hour12: false,
-});
-
-function readEasternScheduleParts(instant: Date): {
+type ZonedParts = {
     year: number;
     month: number;
     day: number;
     hour: number;
     minute: number;
     second: number;
-} {
-    const parts = easternScheduleFormatter.formatToParts(instant);
+};
+
+const zonedFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function zonedFormatter(timeZone: string): Intl.DateTimeFormat {
+    let formatter = zonedFormatters.get(timeZone);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat("en-US", {
+            timeZone,
+            year: "numeric",
+            month: "numeric",
+            day: "numeric",
+            hour: "numeric",
+            minute: "numeric",
+            second: "numeric",
+            hour12: false,
+        });
+        zonedFormatters.set(timeZone, formatter);
+    }
+    return formatter;
+}
+
+function readZonedParts(instant: Date, timeZone: string): ZonedParts {
+    const parts = zonedFormatter(timeZone).formatToParts(instant);
     const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
     let hour = Number(get("hour"));
     if (hour === 24) hour = 0;
@@ -423,36 +435,50 @@ function readEasternScheduleParts(instant: Date): {
     };
 }
 
-/** 00:00 US Eastern on the given Eastern calendar date, as a UTC instant. */
-function getEasternMidnightUtc(year: number, month: number, day: number): Date | null {
-    const rough = Date.UTC(year, month - 1, day, 5, 0, 0);
-    for (let offsetMin = -180; offsetMin <= 180; offsetMin++) {
-        const probe = new Date(rough + offsetMin * 60 * 1000);
-        const p = readEasternScheduleParts(probe);
-        if (p.year === year && p.month === month && p.day === day && p.hour === 0 && p.minute === 0) {
-            return probe;
-        }
+function isMidnightOn(parts: ZonedParts, year: number, month: number, day: number): boolean {
+    return parts.year === year && parts.month === month && parts.day === day && parts.hour === 0 && parts.minute === 0;
+}
+
+/** 00:00 in `timeZone` on that calendar date, as a UTC instant. */
+function getZonedMidnightUtc(year: number, month: number, day: number, timeZone: string): Date | null {
+    const noonUtc = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+    const noon = readZonedParts(noonUtc, timeZone);
+    const localMs = ((noon.hour * 60 + noon.minute) * 60 + noon.second) * 1000;
+    const candidates = [
+        new Date(noonUtc.getTime() - localMs),
+        new Date(noonUtc.getTime() - localMs - ONE_DAY_MS),
+        new Date(noonUtc.getTime() - localMs + ONE_DAY_MS),
+    ];
+    for (const candidate of candidates) {
+        if (isMidnightOn(readZonedParts(candidate, timeZone), year, month, day)) return candidate;
     }
     return null;
 }
 
-/** 00:00 US Eastern on the Eastern calendar day containing `instant`. */
-function getEasternMidnightContaining(instant: Date): Date {
-    const { year, month, day } = readEasternScheduleParts(instant);
-    return getEasternMidnightUtc(year, month, day) ?? instant;
+function getZonedMidnightContaining(instant: Date, timeZone: string): Date {
+    const { year, month, day } = readZonedParts(instant, timeZone);
+    return getZonedMidnightUtc(year, month, day, timeZone) ?? instant;
 }
 
-/** 00:00 US Eastern on the Eastern calendar day immediately before `easternMidnight`. */
-function getPreviousEasternMidnight(easternMidnight: Date): Date {
-    const probe = new Date(easternMidnight.getTime() - 1);
-    const { year, month, day } = readEasternScheduleParts(probe);
-    return getEasternMidnightUtc(year, month, day) ?? new Date(easternMidnight.getTime() - ONE_DAY_MS);
+function getPreviousZonedMidnight(midnight: Date, timeZone: string): Date {
+    const probe = new Date(midnight.getTime() - 1);
+    const { year, month, day } = readZonedParts(probe, timeZone);
+    return getZonedMidnightUtc(year, month, day, timeZone) ?? new Date(midnight.getTime() - ONE_DAY_MS);
 }
 
-/** Human-readable US Eastern time for logs / admin (calendar timezone). */
-export function formatEasternDateTime(date: Date): string {
+function isSameZonedCalendarDay(a: Date, b: Date, timeZone: string): boolean {
+    const pa = readZonedParts(a, timeZone);
+    const pb = readZonedParts(b, timeZone);
+    return pa.year === pb.year && pa.month === pb.month && pa.day === pb.day;
+}
+
+function scheduleTimeZoneForEvent(event: { timezone?: string | null; serverName?: string | null }): string {
+    return scheduleTimeZoneForRegion(resolveOpRegion(event));
+}
+
+function formatZonedDateTime(date: Date, timeZone: string): string {
     return new Intl.DateTimeFormat("en-US", {
-        timeZone: MAINOP_SCHEDULE_TIMEZONE,
+        timeZone,
         weekday: "short",
         month: "short",
         day: "numeric",
@@ -463,54 +489,52 @@ export function formatEasternDateTime(date: Date): string {
     }).format(date);
 }
 
+/** Human-readable US Eastern time for logs / admin (NA calendar clock). */
+export function formatEasternDateTime(date: Date): string {
+    return formatZonedDateTime(date, NA_OP_SCHEDULE_TIMEZONE);
+}
+
 function resolveScheduledMainOpPostLeadMs(config?: Pick<IConfig, "operations">): number {
     const hours = config?.operations.scheduledMainOpPostLeadHours ?? DEFAULT_SCHEDULED_MAIN_OP_POST_LEAD_HOURS;
     return hours * 60 * 60 * 1000;
 }
 
-function isSameEasternCalendarDay(a: Date, b: Date): boolean {
-    const pa = readEasternScheduleParts(a);
-    const pb = readEasternScheduleParts(b);
-    return pa.year === pb.year && pa.month === pb.month && pa.day === pb.day;
-}
-
 /**
- * Fixed 00:00 US Eastern post instant for this op (not adjusted for "now").
+ * Fixed 00:00 post instant for this op (not adjusted for "now").
  *
- * Uses the op's Eastern calendar day when that midnight is still ≥ lead before start,
- * otherwise the previous Eastern calendar day.
+ * NA uses US Eastern. EU uses UK time. Same-day midnight when that is still ≥ lead
+ * before start, otherwise midnight on the previous day of that clock.
  */
 export function getMainOpScheduledPostTarget(
     event: OpEventSnapshot,
     config?: Pick<IConfig, "operations">,
 ): Date {
+    const timeZone = scheduleTimeZoneForEvent(event);
     const leadMs = resolveScheduledMainOpPostLeadMs(config);
-    const opDayMidnight = getEasternMidnightContaining(event.startUtc);
+    const opDayMidnight = getZonedMidnightContaining(event.startUtc, timeZone);
     const msAfterOpDayMidnight = event.startUtc.getTime() - opDayMidnight.getTime();
     return msAfterOpDayMidnight >= leadMs
         ? opDayMidnight
-        : getPreviousEasternMidnight(opDayMidnight);
+        : getPreviousZonedMidnight(opDayMidnight, timeZone);
 }
 
 /**
  * Next scheduler run for this op's signup post, or null when the post window has passed.
  *
- * Catch-up is allowed only on the exact Eastern calendar date of {@link getMainOpScheduledPostTarget},
- * not on later days (including other weeks that share the same weekday).
+ * Catch-up is allowed only on the calendar date of {@link getMainOpScheduledPostTarget}
+ * in that op's clock, not on later days (including other weeks with the same weekday).
  */
 export function getMainOpScheduledPostTime(
     event: OpEventSnapshot,
     from: Date = new Date(),
     config?: Pick<IConfig, "operations">,
 ): Date | null {
+    const timeZone = scheduleTimeZoneForEvent(event);
     const target = getMainOpScheduledPostTarget(event, config);
     if (target.getTime() > from.getTime()) {
         return target;
     }
-    if (
-        isSameEasternCalendarDay(from, target) &&
-        from.getTime() < event.startUtc.getTime()
-    ) {
+    if (isSameZonedCalendarDay(from, target, timeZone) && from.getTime() < event.startUtc.getTime()) {
         return from;
     }
     return null;
@@ -522,9 +546,10 @@ export function shouldRunScheduledMainOpPostNow(
     now: Date = new Date(),
     config?: Pick<IConfig, "operations">,
 ): boolean {
+    const timeZone = scheduleTimeZoneForEvent(event);
     const target = getMainOpScheduledPostTarget(event, config);
     return (
-        isSameEasternCalendarDay(now, target) &&
+        isSameZonedCalendarDay(now, target, timeZone) &&
         now.getTime() >= target.getTime() &&
         now.getTime() < event.startUtc.getTime()
     );
@@ -3405,15 +3430,16 @@ export async function handleCheckNextMainPost(
         const postTarget = getMainOpScheduledPostTarget(event, config);
         const region = resolveOpRegion(event);
         const regionLabel = region ? ` (${region} — ${COMPANY_LABEL_BY_REGION[region]})` : "";
+        const timeZone = scheduleTimeZoneForEvent(event);
+        const clock = scheduleClockLabel(timeZone);
 
         if (!next) {
             await interaction.editReply(
                 [
                     `The scheduled post window for **${event.title}**${regionLabel} has already passed.`,
-                    `• Post date (Eastern): **${formatEasternDateTime(postTarget)}**`,
-                    `• Op starts (Eastern): **${formatEasternDateTime(event.startUtc)}**`,
-                    `Autopost only runs on that specific Eastern calendar date — not on other days with the same weekday.`,
-                    `Use \`/mainop\` to post manually if needed.`,
+                    `• Post date (${clock}): **${formatZonedDateTime(postTarget, timeZone)}**`,
+                    `• Op starts (${clock}): **${formatZonedDateTime(event.startUtc, timeZone)}**`,
+                    `Autopost only runs on that calendar date. Use \`/mainop\` to post manually if needed.`,
                 ].join("\n"),
             );
             return;
@@ -3426,8 +3452,8 @@ export async function handleCheckNextMainPost(
         const lines = [
             `Next scheduled main op signup post${opLabel}:`,
             `• Your time: <t:${ts}:F> (${buildDiscordRelativeTimestamp(nextPostTime)})`,
-            `• Eastern: **${formatEasternDateTime(nextPostTime)}**`,
-            `Posts at **00:00 US Eastern** on **${formatEasternDateTime(postTarget)}** (or the prior Eastern day if the op starts within **${leadHours}** hours of that midnight). Only that specific calendar date — not other weeks with the same weekday.`,
+            `• ${clock}: **${formatZonedDateTime(nextPostTime, timeZone)}**`,
+            `Posts at **00:00 ${clock}** on **${formatZonedDateTime(postTarget, timeZone)}** (or the prior ${clock} day if the op starts within **${leadHours}** hours of that midnight). NA uses US Eastern. EU uses UK time. Only that calendar date.`,
         ];
 
         if (event) {
@@ -3436,7 +3462,7 @@ export async function handleCheckNextMainPost(
                 "",
                 `Op starts:`,
                 `• Your time: <t:${opTs}:F> (${buildDiscordRelativeTimestamp(event.startUtc)})`,
-                `• Eastern: **${formatEasternDateTime(event.startUtc)}**`,
+                `• ${clock}: **${formatZonedDateTime(event.startUtc, timeZone)}**`,
             );
         }
 

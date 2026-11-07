@@ -8,6 +8,18 @@ export const COMPANY_LABEL_BY_REGION: Record<OpRegion, string> = {
     NA: "Alpha Company",
 };
 
+/** NA main ops post on the US Eastern clock. EU main ops post on UK time (GMT/BST). */
+export const NA_OP_SCHEDULE_TIMEZONE = "America/New_York";
+export const EU_OP_SCHEDULE_TIMEZONE = "Europe/London";
+
+export function scheduleTimeZoneForRegion(region: OpRegion | null): string {
+    return region === "EU" ? EU_OP_SCHEDULE_TIMEZONE : NA_OP_SCHEDULE_TIMEZONE;
+}
+
+export function scheduleClockLabel(timeZone: string): string {
+    return timeZone === EU_OP_SCHEDULE_TIMEZONE ? "UK" : "US Eastern";
+}
+
 export function resolveOpRegion(event: {
     timezone?: string | null;
     serverName?: string | null;

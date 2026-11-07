@@ -996,6 +996,16 @@ export default class CustomClient extends Client implements ICustomClient {
                 }
 
                 const delayMs = Math.max(1000, nextRun.getTime() - Date.now());
+                const calendarRecheckMs = 15 * 60 * 1000;
+                if (delayMs > calendarRecheckMs) {
+                    console.log(
+                        `[MainOpScheduler] Next main op post scheduled for ${nextRun.toISOString()} / ${formatEasternDateTime(nextRun)}. Rechecking the calendar in 15 minutes.`,
+                    );
+                    this.mainOpScheduleTimeout = setTimeout(() => {
+                        void scheduleNext();
+                    }, calendarRecheckMs);
+                    return;
+                }
                 console.log(
                     `[MainOpScheduler] Next main op post scheduled for ${nextRun.toISOString()} / ${formatEasternDateTime(nextRun)} (${delayMs}ms).`,
                 );

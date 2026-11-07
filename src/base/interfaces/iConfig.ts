@@ -153,7 +153,7 @@ export interface IBotSettings {
         signupAnnouncementPingRoleIds: ISignupAnnouncementPingRoleIds;
         /**
          * Minimum hours before `startUtc` for a scheduled main/campaign signup post.
-         * Post time is 00:00 US Eastern on the op's Eastern calendar day if that meets this lead, else the prior Eastern day.
+         * NA posts at 00:00 US Eastern. EU posts at 00:00 UK time. Same-day midnight when that meets this lead, otherwise the prior day on that clock.
          */
         scheduledMainOpPostLeadHours: number;
     };
