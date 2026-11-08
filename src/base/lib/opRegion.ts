@@ -8,6 +8,19 @@ export const COMPANY_LABEL_BY_REGION: Record<OpRegion, string> = {
     NA: "Alpha Company",
 };
 
+/**
+ * Signup roster bucket for someone from the company that is not hosting the op.
+ * Alpha posts get one "Bravo Company" category; Bravo posts get one "Alpha Company" category.
+ * Same-company members return null and stay in their own squad.
+ */
+export function visitingCompanyRosterCategory(
+    opRegion: OpRegion | null,
+    memberTimezone: OpRegion | null | undefined,
+): string | null {
+    if (!opRegion || !memberTimezone || opRegion === memberTimezone) return null;
+    return COMPANY_LABEL_BY_REGION[memberTimezone];
+}
+
 /** NA main ops post on the US Eastern clock. EU main ops post on UK time (GMT/BST). */
 export const NA_OP_SCHEDULE_TIMEZONE = "America/New_York";
 export const EU_OP_SCHEDULE_TIMEZONE = "Europe/London";

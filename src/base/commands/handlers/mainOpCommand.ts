@@ -35,6 +35,7 @@ import {
     resolveOpRegion,
     scheduleClockLabel,
     scheduleTimeZoneForRegion,
+    visitingCompanyRosterCategory,
     type OpRegion,
 } from "../../lib/opRegion.js";
 
@@ -246,6 +247,46 @@ function squadOrderForRegion(region: OpRegion | null): string[] {
     const regional = region ? squadMappings.squadOrderByRegion?.[region] : undefined;
     if (regional && regional.length > 0) return regional;
     return squadMappings.squadOrder;
+}
+
+/** Host-company squads, plus one category for the other company as a whole. */
+function squadOrderForSignup(region: OpRegion | null): string[] {
+    const order = [...squadOrderForRegion(region)];
+    const visiting =
+        region === "NA" ? COMPANY_LABEL_BY_REGION.EU : region === "EU" ? COMPANY_LABEL_BY_REGION.NA : null;
+    if (visiting && !order.includes(visiting)) order.push(visiting);
+    return order;
+}
+
+function signupSquadName(
+    assignment: string | null | undefined,
+    memberTimezone: CompanyTimezone | null | undefined,
+    opRegion: OpRegion | null,
+): string {
+    return (
+        visitingCompanyRosterCategory(opRegion, memberTimezone) ??
+        mapAssignmentToSquad(assignment, memberTimezone)
+    );
+}
+
+const EMBED_FIELD_VALUE_MAX = 1024;
+
+function fitEmbedLines(lines: string[], emptyText: string): string {
+    if (lines.length === 0) return emptyText;
+    const kept: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]!;
+        const next = kept.length > 0 ? `${kept.join("\n")}\n${line}` : line;
+        if (next.length <= EMBED_FIELD_VALUE_MAX) {
+            kept.push(line);
+            continue;
+        }
+        const note = `> _…and ${lines.length - i} more_`;
+        const withNote = kept.length > 0 ? `${kept.join("\n")}\n${note}` : note;
+        if (withNote.length <= EMBED_FIELD_VALUE_MAX) return withNote;
+        return (kept.join("\n") || line).slice(0, EMBED_FIELD_VALUE_MAX);
+    }
+    return kept.join("\n");
 }
 
 function isPublicImageUrl(url: string | null | undefined): url is string {
@@ -1375,6 +1416,16 @@ async function buildSquadEmojiTitleMap(
     const map = new Map<string, string>();
 
     for (const squadName of allSquadNames()) {
+        const companyRegion = (Object.keys(COMPANY_LABEL_BY_REGION) as OpRegion[]).find(
+            (key) => COMPANY_LABEL_BY_REGION[key] === squadName,
+        );
+        if (companyRegion) {
+            const companyRoleId = firstMappedRoleId(roleMappings.timezones, companyRegion);
+            const companyPrefix = companyRoleId ? await formatRolePrefix(guild, companyRoleId) : "";
+            map.set(squadName, companyPrefix ? `${companyPrefix}${squadName}` : squadName);
+            continue;
+        }
+
         const assignmentKey = assignmentKeyForSquadEmoji(squadName, region);
         const roleId = resolveRoleIdForAssignment(roleMappings, assignmentKey);
         if (roleId) {
@@ -1467,7 +1518,7 @@ async function buildOpEmbed(
     const region = (calendarEvent ? resolveOpRegion(calendarEvent) : null) ?? postContext?.region ?? null;
     const squadMembers = new Map<string, string[]>();
     const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings, guildEmojis, region);
-    const squadOrder = squadOrderForRegion(region);
+    const squadOrder = squadOrderForSignup(region);
 
     for (const squadName of squadOrder) {
         squadMembers.set(squadName, []);
@@ -1475,7 +1526,7 @@ async function buildOpEmbed(
 
     for (const entry of entries) {
         const roster = rosterData.get(entry.userId);
-        const squadName = mapAssignmentToSquad(roster?.assignment, roster?.timezone);
+        const squadName = signupSquadName(roster?.assignment, roster?.timezone, region);
         const displayName = roster?.displayName ?? `<@${entry.userId}>`;
 
         if (!squadMembers.has(squadName)) {
@@ -1499,7 +1550,7 @@ async function buildOpEmbed(
         const squadTitle = squadEmojiTitles.get(squadName) ?? squadName;
         embed.addFields({
             name: `${squadTitle} (${members.length})`,
-            value: members.length > 0 ? members.join("\n") : "No signups yet.",
+            value: fitEmbedLines(members, "No signups yet."),
             inline: true,
         });
     }
@@ -1597,7 +1648,7 @@ async function buildSignupRosterExportEmbed(
     const region = resolveOpRegion(calendarEvent);
     const squadMembers = new Map<string, string[]>();
     const squadEmojiTitles = await buildSquadEmojiTitleMap(guild, roleMappings, guildEmojis, region);
-    const squadOrder = squadOrderForRegion(region);
+    const squadOrder = squadOrderForSignup(region);
 
     for (const squadName of squadOrder) {
         squadMembers.set(squadName, []);
@@ -1605,7 +1656,7 @@ async function buildSignupRosterExportEmbed(
 
     for (const entry of entries) {
         const roster = rosterData.get(entry.userId);
-        const squadName = mapAssignmentToSquad(roster?.assignment, roster?.timezone);
+        const squadName = signupSquadName(roster?.assignment, roster?.timezone, region);
         const displayName = roster?.displayName ?? `<@${entry.userId}>`;
         if (!squadMembers.has(squadName)) {
             squadMembers.set(squadName, []);
@@ -1629,7 +1680,7 @@ async function buildSignupRosterExportEmbed(
         const squadTitle = squadEmojiTitles.get(squadName) ?? squadName;
         embed.addFields({
             name: `${squadTitle} (${members.length})`,
-            value: members.join("\n"),
+            value: fitEmbedLines(members, "No signups yet."),
             inline: true,
         });
     }

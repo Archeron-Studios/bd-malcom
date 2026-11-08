@@ -32,7 +32,8 @@
       "Odin Squadron",
       "Pioneers",
       "Unslotted",
-      "Reserves"
+      "Reserves",
+      "Bravo Company"
     ],
     "EU": [
       "Bravo Company Command",
@@ -47,7 +48,8 @@
       "Odin Squadron",
       "Pioneers",
       "Unslotted",
-      "Reserves"
+      "Reserves",
+      "Alpha Company"
     ]
   },
   "assignmentToSquad": {
