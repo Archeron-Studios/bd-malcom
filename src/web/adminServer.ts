@@ -6,7 +6,7 @@ import { ConfigLoader } from '../base/classes/ConfigLoader.js';
 import { Logger } from '../base/classes/Logger.js';
 import type CustomClient from '../base/classes/CustomClient.js';
 import type { IBotSettings } from '../base/interfaces/iConfig.js';
-import { LeaverDischargeService } from '../base/classes/LeaverDischargeService.js';
+import { LeaverDischargeService, parseDepartureType } from '../base/classes/LeaverDischargeService.js';
 import {
     deliverTrainingDm,
     deliverTrainingNotice,
@@ -670,13 +670,18 @@ export function startAdminServer(client: CustomClient): void {
                     sendJson(res, 400, { error: 'Invalid JSON' });
                     return;
                 }
-                const body = parsed as { discordId?: unknown; playerName?: unknown };
+                const body = parsed as { discordId?: unknown; playerName?: unknown; departureType?: unknown };
                 const discordId = typeof body.discordId === 'string' ? body.discordId.trim() : '';
                 if (!/^\d{17,20}$/.test(discordId)) {
                     sendJson(res, 400, { error: 'discordId must be a Discord user id.' });
                     return;
                 }
                 const playerName = typeof body.playerName === 'string' ? body.playerName : undefined;
+                const departureType = parseDepartureType(body.departureType);
+                if (body.departureType !== undefined && departureType === null) {
+                    sendJson(res, 400, { error: 'departureType must be graceful, recruit_release, or removal.' });
+                    return;
+                }
                 try {
                     const guild = await client.guilds.fetch(client.config.guildId);
                     const service = new LeaverDischargeService(
@@ -684,9 +689,11 @@ export function startAdminServer(client: CustomClient): void {
                         client.config.roleMappings,
                         client.config.nicknameSync,
                     );
-                    const result = await service.discharge(
-                        playerName === undefined ? { discordId } : { discordId, playerName },
-                    );
+                    const result = await service.discharge({
+                        discordId,
+                        ...(playerName === undefined ? {} : { playerName }),
+                        ...(departureType === null ? {} : { departureType }),
+                    });
                     sendJson(res, 200, result);
                 } catch (e) {
                     const code = e && typeof e === 'object' && 'code' in e ? (e as { code?: unknown }).code : undefined;

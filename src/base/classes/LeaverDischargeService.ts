@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { PermissionFlagsBits, type Guild, type GuildMember } from "discord.js";
+import { PermissionFlagsBits, type Guild, type GuildMember, type Role } from "discord.js";
 import type { INicknameSyncSettings, IRoleMappings } from "../interfaces/iConfig.js";
 import {
     buildRanklessNickname,
@@ -9,7 +9,20 @@ import {
 import prisma from "./Database.js";
 import { Logger } from "./Logger.js";
 
-export type LeaverRoleCategory = "staff" | "rank" | "mos" | "cert";
+export type LeaverDepartureType = "graceful" | "recruit_release" | "removal";
+
+export type LeaverRoleCategory =
+    | "admin"
+    | "moderator"
+    | "member"
+    | "company"
+    | "billet"
+    | "staff"
+    | "rank"
+    | "mos"
+    | "cert"
+    | "assignment"
+    | "outcome";
 
 export interface LeaverRoleChange {
     id: string;
@@ -31,8 +44,11 @@ export type LeaverNicknameSkipReason =
 export interface LeaverDischargeResult {
     discordId: string;
     tag: string;
+    departureType: LeaverDepartureType;
     rolesRemoved: LeaverRoleChange[];
     rolesFailed: LeaverRoleFailure[];
+    roleGranted: LeaverRoleChange | null;
+    roleGrantFailed: LeaverRoleFailure | null;
     nicknamePrevious: string | null;
     nicknameNew: string | null;
     nicknameChanged: boolean;
@@ -41,6 +57,36 @@ export interface LeaverDischargeResult {
 
 const DISCHARGE_REASON = "BD leaver discharge";
 const PLACEHOLDER_ROLE_ID = "DISCORD_ROLE_ID_HERE";
+const DIVIDER_MARK = /⎯/;
+const HEADER_REMOVE_NAMES = new Map<string, LeaverRoleCategory>([
+    ["admin", "admin"],
+    ["moderator", "moderator"],
+    ["black dagger", "member"],
+    ["alpha company", "company"],
+    ["bravo company", "company"],
+]);
+const OUTCOME_ROLE_NAMES: Record<LeaverDepartureType, string> = {
+    removal: "Discharged",
+    graceful: "Retired",
+    recruit_release: "Guest",
+};
+const OUTCOME_ROLE_NAME_SET = new Set(
+    Object.values(OUTCOME_ROLE_NAMES).map((name) => name.toLowerCase()),
+);
+
+type DischargeSection = "header" | "billet" | "rank" | "staff" | "assignment" | "keep";
+
+/** Role ids the member actually holds. `roles.cache` drops any id whose Role object is not cached. */
+function heldRoleIds(member: GuildMember): Set<string> {
+    const ids = new Set<string>();
+    const raw = (member as unknown as { _roles?: readonly string[] })._roles;
+    if (raw) {
+        for (const id of raw) ids.add(id);
+    }
+    for (const id of member.roles.cache.keys()) ids.add(id);
+    ids.delete(member.guild.id);
+    return ids;
+}
 
 function getErrorStatus(err: unknown): number | undefined {
     if (!err || typeof err !== "object") return undefined;
@@ -62,28 +108,116 @@ function errorMessage(err: unknown): string {
     return String(err);
 }
 
+function normalizeRoleName(name: string): string {
+    return name
+        .replace(/[\u200B-\u200D\uFEFF]/g, "")
+        .replace(/⎯+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+}
+
+function isDividerRole(role: Role, defaultRoleIds: Set<string>): boolean {
+    return defaultRoleIds.has(role.id) || DIVIDER_MARK.test(role.name);
+}
+
+function sectionForDivider(role: Role): DischargeSection {
+    const label = normalizeRoleName(role.name);
+    if (label.includes("billet")) return "billet";
+    if (label.includes("rank")) return "rank";
+    if (label.includes("staff shop")) return "staff";
+    if (label.includes("staff assignment")) return "assignment";
+    return "keep";
+}
+
 function addMappedRoles(
     target: Map<string, LeaverRoleCategory>,
     map: Record<string, string | string[]> | undefined,
     category: LeaverRoleCategory,
+    skipIds?: Set<string>,
 ): void {
     if (!map) return;
     for (const value of Object.values(map)) {
         const roleIds = Array.isArray(value) ? value : [value];
         for (const roleId of roleIds) {
-            if (!roleId || roleId === PLACEHOLDER_ROLE_ID || target.has(roleId)) continue;
+            if (!roleId || roleId === PLACEHOLDER_ROLE_ID || target.has(roleId) || skipIds?.has(roleId)) continue;
             target.set(roleId, category);
         }
     }
 }
 
-/** Staff (S-shops), rank, MOS, and cert (trained MOS) role IDs from role mappings. */
-export function dischargeRoleIds(mappings: IRoleMappings): Map<string, LeaverRoleCategory> {
+function outcomeRoleIds(guild: Guild): Set<string> {
+    const ids = new Set<string>();
+    for (const role of guild.roles.cache.values()) {
+        if (OUTCOME_ROLE_NAME_SET.has(normalizeRoleName(role.name))) ids.add(role.id);
+    }
+    return ids;
+}
+
+function findOutcomeRole(guild: Guild, departureType: LeaverDepartureType): Role | undefined {
+    const wanted = OUTCOME_ROLE_NAMES[departureType].toLowerCase();
+    return guild.roles.cache.find((role) => normalizeRoleName(role.name) === wanted);
+}
+
+export function parseDepartureType(value: unknown): LeaverDepartureType | null {
+    if (value === "graceful" || value === "recruit_release" || value === "removal") return value;
+    return null;
+}
+
+export function departureTypeFromRetired(reason: string | null | undefined, graceful: boolean | null | undefined): LeaverDepartureType {
+    const text = reason?.trim() ?? "";
+    if (text.startsWith("[Recruit Release]") || text.startsWith("[Recruit release]")) return "recruit_release";
+    if (text.startsWith("[Dishonorable Discharge]") || text.startsWith("[Removal]")) return "removal";
+    if (text.startsWith("[Honorable Discharge]")) return "graceful";
+    return graceful === false ? "removal" : "graceful";
+}
+
+/** Roles discharge strips: header membership roles, billets, ranks, certs, shops, and staff assignments. */
+export function dischargeRoleIds(guild: Guild, mappings: IRoleMappings): Map<string, LeaverRoleCategory> {
     const ids = new Map<string, LeaverRoleCategory>();
-    addMappedRoles(ids, mappings.sshops, "staff");
-    addMappedRoles(ids, mappings.ranks, "rank");
-    addMappedRoles(ids, mappings.mos, "mos");
-    addMappedRoles(ids, mappings.trainedMOS, "cert");
+    const defaultRoleIds = new Set((mappings.defaultRoles ?? []).filter((id) => id && id !== PLACEHOLDER_ROLE_ID));
+    const keepOutcomeIds = outcomeRoleIds(guild);
+    const skipMapped = new Set([...defaultRoleIds, ...keepOutcomeIds]);
+
+    addMappedRoles(ids, mappings.assignments, "billet", skipMapped);
+    addMappedRoles(ids, mappings.ranks, "rank", skipMapped);
+    addMappedRoles(ids, mappings.mos, "mos", skipMapped);
+    addMappedRoles(ids, mappings.trainedMOS, "cert", skipMapped);
+    addMappedRoles(ids, mappings.sshops, "staff", skipMapped);
+    addMappedRoles(ids, mappings.timezones, "company", skipMapped);
+    addMappedRoles(ids, mappings.websiteRoles, "member", skipMapped);
+
+    const roles = [...guild.roles.cache.values()]
+        .filter((role) => role.id !== guild.id)
+        .sort((a, b) => b.position - a.position);
+
+    let section: DischargeSection = "header";
+    for (const role of roles) {
+        if (isDividerRole(role, defaultRoleIds)) {
+            section = sectionForDivider(role);
+            ids.delete(role.id);
+            continue;
+        }
+        if (section === "keep" || defaultRoleIds.has(role.id)) {
+            ids.delete(role.id);
+            continue;
+        }
+        if (keepOutcomeIds.has(role.id) || OUTCOME_ROLE_NAME_SET.has(normalizeRoleName(role.name))) {
+            ids.set(role.id, "outcome");
+            continue;
+        }
+        if (section === "header") {
+            const category = HEADER_REMOVE_NAMES.get(normalizeRoleName(role.name));
+            if (category) ids.set(role.id, category);
+            continue;
+        }
+        if (section === "billet") ids.set(role.id, ids.get(role.id) ?? "billet");
+        else if (section === "rank") ids.set(role.id, ids.get(role.id) ?? "rank");
+        else if (section === "staff") ids.set(role.id, ids.get(role.id) ?? "staff");
+        else if (section === "assignment") ids.set(role.id, "assignment");
+    }
+
+    for (const roleId of defaultRoleIds) ids.delete(roleId);
     return ids;
 }
 
@@ -122,10 +256,24 @@ async function resolvePlayerName(discordId: string, explicitName: string | null 
     return name || null;
 }
 
-async function setGuildMemberNickname(member: GuildMember, nickname: string): Promise<void> {
+async function resolveDepartureType(
+    discordId: string,
+    explicitType: LeaverDepartureType | null | undefined,
+): Promise<LeaverDepartureType> {
+    if (explicitType) return explicitType;
+
+    const retired = await prisma.bd_retired.findFirst({
+        where: { leaverDiscordId: discordId },
+        orderBy: { dateLeaving: "desc" },
+        select: { reason: true, graceful: true },
+    });
+    return departureTypeFromRetired(retired?.reason, retired?.graceful);
+}
+
+async function withRateLimitRetry(run: () => Promise<unknown>): Promise<void> {
     for (let attempt = 0; attempt < 2; attempt++) {
         try {
-            await member.setNickname(nickname, DISCHARGE_REASON);
+            await run();
             return;
         } catch (err) {
             if (attempt === 0 && getErrorStatus(err) === 429) {
@@ -137,6 +285,10 @@ async function setGuildMemberNickname(member: GuildMember, nickname: string): Pr
     }
 }
 
+async function setGuildMemberNickname(member: GuildMember, nickname: string): Promise<void> {
+    await withRateLimitRetry(() => member.setNickname(nickname, DISCHARGE_REASON));
+}
+
 export class LeaverDischargeService {
     constructor(
         private readonly guild: Guild,
@@ -144,13 +296,28 @@ export class LeaverDischargeService {
         private readonly nicknameSync: INicknameSyncSettings,
     ) {}
 
-    async discharge(input: { discordId: string; playerName?: string | null }): Promise<LeaverDischargeResult> {
-        const member = await this.guild.members.fetch(input.discordId);
-        const managed = dischargeRoleIds(this.mappings);
+    async discharge(input: {
+        discordId: string;
+        playerName?: string | null;
+        departureType?: LeaverDepartureType | null;
+    }): Promise<LeaverDischargeResult> {
+        await this.guild.roles.fetch();
+        const member = await this.guild.members.fetch({ user: input.discordId, force: true });
+
+        let departureType: LeaverDepartureType = input.departureType ?? "graceful";
+        try {
+            departureType = await resolveDepartureType(input.discordId, input.departureType);
+        } catch (err) {
+            Logger.logError("LeaverDischarge", err);
+        }
+
+        const managed = dischargeRoleIds(this.guild, this.mappings);
+        const held = heldRoleIds(member);
+        const keepOutcomeId = findOutcomeRole(this.guild, departureType)?.id;
         const toRemove: LeaverRoleChange[] = [];
 
         for (const [roleId, category] of managed) {
-            if (!member.roles.cache.has(roleId)) continue;
+            if (!held.has(roleId) || roleId === keepOutcomeId) continue;
             const role = this.guild.roles.cache.get(roleId);
             toRemove.push({
                 id: roleId,
@@ -192,6 +359,39 @@ export class LeaverDischargeService {
                     }
                 }
             }
+        }
+
+        let roleGranted: LeaverRoleChange | null = null;
+        let roleGrantFailed: LeaverRoleFailure | null = null;
+        const outcomeRole = findOutcomeRole(this.guild, departureType);
+        if (!outcomeRole) {
+            roleGrantFailed = {
+                id: "",
+                name: OUTCOME_ROLE_NAMES[departureType],
+                category: "outcome",
+                error: `Discord role "${OUTCOME_ROLE_NAMES[departureType]}" was not found.`,
+            };
+        } else if (!outcomeRole.editable) {
+            roleGrantFailed = {
+                id: outcomeRole.id,
+                name: outcomeRole.name,
+                category: "outcome",
+                error: "Bot cannot manage this role (hierarchy or permissions).",
+            };
+        } else if (!heldRoleIds(member).has(outcomeRole.id)) {
+            try {
+                await withRateLimitRetry(() => member.roles.add(outcomeRole.id, DISCHARGE_REASON));
+                roleGranted = { id: outcomeRole.id, name: outcomeRole.name, category: "outcome" };
+            } catch (err) {
+                roleGrantFailed = {
+                    id: outcomeRole.id,
+                    name: outcomeRole.name,
+                    category: "outcome",
+                    error: errorMessage(err),
+                };
+            }
+        } else {
+            roleGranted = { id: outcomeRole.id, name: outcomeRole.name, category: "outcome" };
         }
 
         const nicknamePrevious = member.nickname ?? null;
@@ -238,8 +438,11 @@ export class LeaverDischargeService {
         const result: LeaverDischargeResult = {
             discordId: member.id,
             tag: member.user.tag,
+            departureType,
             rolesRemoved,
             rolesFailed,
+            roleGranted,
+            roleGrantFailed,
             nicknamePrevious,
             nicknameNew,
             nicknameChanged,
@@ -248,15 +451,18 @@ export class LeaverDischargeService {
 
         Logger.logEvent("LeaverDischarge", `Discharged ${member.user.tag}`, {
             discordId: member.id,
+            departureType,
             rolesRemoved: rolesRemoved.map((role) => `${role.category}:${role.name}`),
             rolesFailed: rolesFailed.map((role) => `${role.category}:${role.name}`),
+            roleGranted: roleGranted?.name ?? "",
+            roleGrantFailed: roleGrantFailed ? `${roleGrantFailed.name}: ${roleGrantFailed.error}` : "",
             nicknamePrevious: nicknamePrevious ?? "",
             nicknameNew: nicknameChanged ? nicknameNew ?? "" : "",
             nicknameSkipReason: nicknameSkipReason ?? "",
         });
 
         console.log(
-            `[LeaverDischarge] ${member.user.tag} — removed ${rolesRemoved.length}, failed ${rolesFailed.length}, nickname ${nicknameChanged ? `→ ${nicknameNew}` : nicknameSkipReason ?? "unchanged"}`,
+            `[LeaverDischarge] ${member.user.tag} — removed ${rolesRemoved.length}, failed ${rolesFailed.length}, granted ${roleGranted?.name ?? roleGrantFailed?.name ?? "none"}, nickname ${nicknameChanged ? `→ ${nicknameNew}` : nicknameSkipReason ?? "unchanged"}`,
         );
 
         return result;
