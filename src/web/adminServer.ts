@@ -708,6 +708,51 @@ export function startAdminServer(client: CustomClient): void {
                 return;
             }
 
+            if (req.method === 'POST' && reqUrl.pathname === '/api/leaver/restore') {
+                if (!client.isReady()) {
+                    sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
+                    return;
+                }
+                const raw = await readBody(req);
+                let parsed: unknown;
+                try {
+                    parsed = JSON.parse(raw) as unknown;
+                } catch {
+                    sendJson(res, 400, { error: 'Invalid JSON' });
+                    return;
+                }
+                const body = parsed as { discordId?: unknown; playerName?: unknown };
+                const discordId = typeof body.discordId === 'string' ? body.discordId.trim() : '';
+                if (!/^\d{17,20}$/.test(discordId)) {
+                    sendJson(res, 400, { error: 'discordId must be a Discord user id.' });
+                    return;
+                }
+                const playerName = typeof body.playerName === 'string' ? body.playerName : undefined;
+                try {
+                    const guild = await client.guilds.fetch(client.config.guildId);
+                    const service = new LeaverDischargeService(
+                        guild,
+                        client.config.roleMappings,
+                        client.config.nicknameSync,
+                    );
+                    const result = await service.restore({
+                        discordId,
+                        ...(playerName === undefined ? {} : { playerName }),
+                    });
+                    sendJson(res, 200, result);
+                } catch (e) {
+                    const code = e && typeof e === 'object' && 'code' in e ? (e as { code?: unknown }).code : undefined;
+                    const msg = e instanceof Error ? e.message : String(e);
+                    if (code === 10007 || /unknown member/i.test(msg)) {
+                        sendJson(res, 404, { error: 'Member is not in the Discord server.' });
+                        return;
+                    }
+                    Logger.logError('LeaverRestore', e);
+                    sendJson(res, 500, { error: msg });
+                }
+                return;
+            }
+
             if (req.method === 'PUT' && reqUrl.pathname === '/api/data/role-mappings') {
                 const raw = await readBody(req);
                 let parsed: unknown;

@@ -388,6 +388,62 @@ export class RoleSyncService {
     }
 
     /**
+     * Re-applies mapped roles and nickname for one restored member.
+     * Discharge outcome roles are not in the mapping set; the restore path removes those first.
+     */
+    async syncMemberByDiscordId(
+        discordId: string,
+        mode: MemberSyncMode = "full",
+    ): Promise<
+        | { skipped: true; reason: "no_service_record" | "not_in_guild" }
+        | { skipped: false; result: MemberSyncResult }
+    > {
+        const record = await prisma.bd_servicerecord.findFirst({
+            where: { DiscordID: discordId },
+            select: {
+                id: true,
+                DiscordID: true,
+                Assignment: true,
+                Rank: true,
+                MOS: true,
+                trainedMOS: true,
+                Timezone: true,
+                User: {
+                    select: {
+                        role: true,
+                        name: true,
+                        bd_core: {
+                            select: {
+                                Playername: true,
+                            },
+                        },
+                    },
+                },
+            },
+        });
+
+        if (!record) {
+            return { skipped: true, reason: "no_service_record" };
+        }
+
+        await this.guild.roles.fetch();
+        let member = this.guild.members.cache.get(discordId);
+        if (!member) {
+            try {
+                member = await this.guild.members.fetch({ user: discordId, force: true });
+            } catch (err) {
+                if (isUnknownGuildMember(err)) {
+                    return { skipped: true, reason: "not_in_guild" };
+                }
+                throw err;
+            }
+        }
+
+        const result = await this.syncMemberRoles(member, record, mode);
+        return { skipped: false, result };
+    }
+
+    /**
      * Compares each in-guild service record to the nickname template — no role or nickname writes.
      */
     async auditNicknames(): Promise<NicknameAuditResult> {

@@ -8,6 +8,7 @@ import {
 } from "../lib/nicknameFormat.js";
 import prisma from "./Database.js";
 import { Logger } from "./Logger.js";
+import { RoleSyncService } from "./RoleSyncService.js";
 
 export type LeaverDepartureType = "graceful" | "recruit_release" | "removal";
 
@@ -53,6 +54,20 @@ export interface LeaverDischargeResult {
     nicknameNew: string | null;
     nicknameChanged: boolean;
     nicknameSkipReason: LeaverNicknameSkipReason | null;
+}
+
+export interface LeaverRestoreResult {
+    discordId: string;
+    tag: string;
+    outcomeRolesRemoved: LeaverRoleChange[];
+    outcomeRolesFailed: LeaverRoleFailure[];
+    rolesAdded: string[];
+    rolesRemoved: string[];
+    nicknamePrevious: string | null;
+    nicknameNew: string | null;
+    nicknameChanged: boolean;
+    nicknameSkipReason: string | null;
+    syncSkippedReason: "no_service_record" | "not_in_guild" | null;
 }
 
 const DISCHARGE_REASON = "BD leaver discharge";
@@ -265,8 +280,10 @@ async function resolveDepartureType(
     const retired = await prisma.bd_retired.findFirst({
         where: { leaverDiscordId: discordId },
         orderBy: { dateLeaving: "desc" },
-        select: { reason: true, graceful: true },
+        select: { reason: true, graceful: true, departureType: true },
     });
+    const stored = parseDepartureType(retired?.departureType);
+    if (stored) return stored;
     return departureTypeFromRetired(retired?.reason, retired?.graceful);
 }
 
@@ -464,6 +481,73 @@ export class LeaverDischargeService {
         console.log(
             `[LeaverDischarge] ${member.user.tag} — removed ${rolesRemoved.length}, failed ${rolesFailed.length}, granted ${roleGranted?.name ?? roleGrantFailed?.name ?? "none"}, nickname ${nicknameChanged ? `→ ${nicknameNew}` : nicknameSkipReason ?? "unchanged"}`,
         );
+
+        return result;
+    }
+
+    /**
+     * Reverses a discharge: drops Retired/Guest/Discharged, then role-syncs the live service record.
+     * Call this only after bd-web has restored bd_core and bd_servicerecord.
+     */
+    async restore(input: { discordId: string; playerName?: string | null }): Promise<LeaverRestoreResult> {
+        await this.guild.roles.fetch();
+        const member = await this.guild.members.fetch({ user: input.discordId, force: true });
+        const held = heldRoleIds(member);
+        const outcomeIds = outcomeRoleIds(this.guild);
+
+        const outcomeRolesRemoved: LeaverRoleChange[] = [];
+        const outcomeRolesFailed: LeaverRoleFailure[] = [];
+
+        for (const roleId of outcomeIds) {
+            if (!held.has(roleId)) continue;
+            const role = this.guild.roles.cache.get(roleId);
+            const change: LeaverRoleChange = {
+                id: roleId,
+                name: role?.name ?? roleId,
+                category: "outcome",
+            };
+            if (role && !role.editable) {
+                outcomeRolesFailed.push({
+                    ...change,
+                    error: "Bot cannot manage this role (hierarchy or permissions).",
+                });
+                continue;
+            }
+            try {
+                await withRateLimitRetry(() => member.roles.remove(roleId, "BD leaver restore"));
+                outcomeRolesRemoved.push(change);
+            } catch (err) {
+                outcomeRolesFailed.push({ ...change, error: errorMessage(err) });
+            }
+        }
+
+        const roleSync = new RoleSyncService(this.guild, this.mappings, this.nicknameSync);
+        const sync = await roleSync.syncMemberByDiscordId(member.id, "full");
+
+        const result: LeaverRestoreResult = {
+            discordId: member.id,
+            tag: member.user.tag,
+            outcomeRolesRemoved,
+            outcomeRolesFailed,
+            rolesAdded: sync.skipped ? [] : sync.result.rolesAdded,
+            rolesRemoved: sync.skipped ? [] : sync.result.rolesRemoved,
+            nicknamePrevious: sync.skipped ? (member.nickname ?? null) : sync.result.nicknamePrevious,
+            nicknameNew: sync.skipped ? null : sync.result.nicknameNew,
+            nicknameChanged: sync.skipped ? false : sync.result.nicknameChanged,
+            nicknameSkipReason: sync.skipped
+                ? sync.reason
+                : sync.result.nicknameApplySkipReason ?? (sync.result.nicknameSyncFailed ? "failed" : null),
+            syncSkippedReason: sync.skipped ? sync.reason : null,
+        };
+
+        Logger.logEvent("LeaverRestore", `Restored ${member.user.tag}`, {
+            discordId: member.id,
+            outcomeRolesRemoved: outcomeRolesRemoved.map((role) => role.name),
+            outcomeRolesFailed: outcomeRolesFailed.map((role) => role.name),
+            rolesAdded: result.rolesAdded,
+            rolesRemoved: result.rolesRemoved,
+            syncSkippedReason: result.syncSkippedReason ?? "",
+        });
 
         return result;
     }

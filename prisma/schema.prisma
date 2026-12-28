@@ -444,6 +444,7 @@ model bd_retired {
   core_recruiter      Boolean?  @default(false)
   core_trainer        Boolean?  @default(false)
   graceful            Boolean?  @default(false)
+  departureType       String?
   lastOpAttended      DateTime?
   last_updated        DateTime? @db.Timestamptz(6)
   leaverRefId         Int?
