@@ -20,8 +20,7 @@ import {
 } from "discord.js";
 import { randomUUID } from "crypto";
 import * as fs from "fs";
-import * as path from "path";
-import { fileURLToPath } from "url";
+import { dataPath } from "../../lib/paths.js";
 import { OpType, Prisma } from "@prisma/client";
 import prisma from "../../classes/Database.js";
 import { Logger } from "../../classes/Logger.js";
@@ -142,8 +141,7 @@ const opEventSelect = {
 
 function loadSquadMappings(): SquadMappingConfig {
     try {
-        const __dirname = path.dirname(fileURLToPath(import.meta.url));
-        const filePath = path.resolve(__dirname, "../../../../data/mainOpSquadMappings.json");
+        const filePath = dataPath("mainOpSquadMappings.json");
         const raw = fs.readFileSync(filePath, "utf-8");
         const parsed = JSON.parse(raw) as SquadMappingConfig;
 

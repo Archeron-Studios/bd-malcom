@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "fs";
-import { dirname, resolve } from "path";
+import { dirname } from "path";
+import { dataPath } from "../../lib/paths.js";
 // ModalBuilder has to come from this package, same as LabelBuilder.
 // discord.js loads the CommonJS build, and its validator rejects the ESM labels.
 import { LabelBuilder, ModalBuilder } from "@discordjs/builders";
@@ -47,24 +48,40 @@ const PENDING_MOS_MS = 10 * 60 * 1000;
 const pendingMos = new Map<string, { subject: string; expiresAt: number }>();
 
 function panelPath(): string {
-    return resolve(process.cwd(), "data", "training-request-panel.json");
+    return dataPath("training-request-panel.json");
 }
 
-function loadPanelMessageId(): string | null {
+type PanelFile = { messageId?: string; guilds?: Record<string, string> };
+
+function readPanelFile(): PanelFile {
     try {
         const path = panelPath();
-        if (!existsSync(path)) return null;
-        const parsed = JSON.parse(readFileSync(path, "utf8")) as { messageId?: unknown };
-        return typeof parsed.messageId === "string" && parsed.messageId.trim() ? parsed.messageId.trim() : null;
+        if (!existsSync(path)) return {};
+        return JSON.parse(readFileSync(path, "utf8")) as PanelFile;
     } catch {
-        return null;
+        return {};
     }
 }
 
-function savePanelMessageId(messageId: string): void {
+function loadPanelMessageId(guildId: string): string | null {
+    const parsed = readPanelFile();
+    const fromGuild = parsed.guilds?.[guildId];
+    if (typeof fromGuild === "string" && fromGuild.trim()) return fromGuild.trim();
+    if (typeof parsed.messageId === "string" && parsed.messageId.trim()) return parsed.messageId.trim();
+    return null;
+}
+
+function savePanelMessageId(guildId: string, messageId: string): void {
     const path = panelPath();
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify({ messageId }, null, 2), "utf8");
+    const current = readPanelFile();
+    const guilds = { ...(current.guilds ?? {}) };
+    guilds[guildId] = messageId;
+    const payload: PanelFile = { guilds };
+    if (typeof current.messageId === "string" && current.messageId.trim()) {
+        payload.messageId = current.messageId.trim();
+    }
+    writeFileSync(path, JSON.stringify(payload, null, 2), "utf8");
 }
 
 function panelPayload() {
@@ -102,9 +119,13 @@ function panelPayload() {
     };
 }
 
-export async function ensureTrainingRequestPanel(client: Client): Promise<void> {
+export async function ensureTrainingRequestPanel(client: Client, guildId?: string): Promise<void> {
     try {
-        const channelId = ticketCenterChannelId();
+        const channelId = ticketCenterChannelId(guildId);
+        if (!channelId) {
+            Logger.logEvent("TrainingRequest", "Ticket Center channel is not configured", { guildId: guildId ?? null });
+            return;
+        }
         const channel = await client.channels.fetch(channelId).catch(() => null);
         if (!(channel instanceof TextChannel)) {
             Logger.logEvent("TrainingRequest", "Ticket Center channel is not a text channel", {
@@ -113,8 +134,9 @@ export async function ensureTrainingRequestPanel(client: Client): Promise<void> 
             return;
         }
 
+        const resolvedGuildId = guildId ?? channel.guildId;
         const payload = panelPayload();
-        const savedId = loadPanelMessageId();
+        const savedId = loadPanelMessageId(resolvedGuildId);
         const saved = savedId ? await channel.messages.fetch(savedId).catch(() => null) : null;
         const recent = saved
             ? null
@@ -129,13 +151,13 @@ export async function ensureTrainingRequestPanel(client: Client): Promise<void> 
 
         if (existing) {
             await existing.edit(payload);
-            savePanelMessageId(existing.id);
+            savePanelMessageId(resolvedGuildId, existing.id);
             return;
         }
 
         const sent = await channel.send(payload);
-        savePanelMessageId(sent.id);
-        Logger.logEvent("TrainingRequest", "Posted Ticket Center training form", { messageId: sent.id });
+        savePanelMessageId(resolvedGuildId, sent.id);
+        Logger.logEvent("TrainingRequest", "Posted Ticket Center training form", { messageId: sent.id, guildId: resolvedGuildId });
     } catch (err) {
         Logger.logError("TrainingRequest", err);
     }
@@ -336,8 +358,9 @@ async function buildModal(kind: TrainingKind): Promise<ModalBuilder> {
 
 type PrivateInteraction = ButtonInteraction | ModalSubmitInteraction | StringSelectMenuInteraction;
 
-function inTicketCenter(interaction: { guild: unknown; channelId: string | null }): boolean {
-    return Boolean(interaction.guild) && interaction.channelId === ticketCenterChannelId();
+function inTicketCenter(interaction: { guild: { id: string } | null; guildId?: string | null; channelId: string | null }): boolean {
+    const guildId = interaction.guild?.id ?? interaction.guildId ?? null;
+    return Boolean(guildId) && interaction.channelId === ticketCenterChannelId(guildId);
 }
 
 async function replyPrivate(interaction: PrivateInteraction, content: string): Promise<void> {
@@ -519,7 +542,7 @@ export async function handleTrainingRequestModal(
 
         let notified = false;
         try {
-            const channel = await resolveS3Channel(client);
+            const channel = await resolveS3Channel(client, interaction.guildId ?? undefined);
             if (channel) {
                 const delivery = await deliverTrainingNotice(
                     channel,

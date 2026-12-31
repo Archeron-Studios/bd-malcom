@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'http';
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { readFileSync, existsSync } from 'fs';
-import { join } from 'path';
 import { ConfigLoader } from '../base/classes/ConfigLoader.js';
+import { dataPath, packagePath } from '../base/lib/paths.js';
+import { buildControlStatus, writeStatusFile } from '../base/lib/statusFile.js';
 import { Logger } from '../base/classes/Logger.js';
 import type CustomClient from '../base/classes/CustomClient.js';
 import type { IBotSettings } from '../base/interfaces/iConfig.js';
@@ -139,7 +140,7 @@ function readBody(req: IncomingMessage): Promise<string> {
 }
 
 function loadAdminHtml(): string {
-    const path = join(process.cwd(), 'public', 'admin.html');
+    const path = packagePath('public', 'admin.html');
     if (existsSync(path)) {
         return readFileSync(path, 'utf-8');
     }
@@ -148,7 +149,7 @@ function loadAdminHtml(): string {
 
 function readPackageVersion(): string {
     try {
-        const p = join(process.cwd(), 'package.json');
+        const p = packagePath('package.json');
         const j = JSON.parse(readFileSync(p, 'utf-8')) as { version?: string };
         return j.version ?? '0.0.0';
     } catch {
@@ -157,11 +158,53 @@ function readPackageVersion(): string {
 }
 
 function readRoleMappingsData(): unknown {
-    const p = join(process.cwd(), 'data', 'roleMappings.json');
+    const p = dataPath('roleMappings.json');
     if (!existsSync(p)) {
         return null;
     }
     return JSON.parse(readFileSync(p, 'utf-8')) as unknown;
+}
+
+function isControlAuthorized(req: IncomingMessage): boolean {
+    const token = ConfigLoader.getRuntime().controlToken;
+    const bearer = parseBearer(req);
+    if (!token || !bearer) return false;
+    return safeEqualString(bearer, token);
+}
+
+function parseOptionalGuildId(value: unknown): string | undefined {
+    if (value === undefined || value === null || value === '') return undefined;
+    if (typeof value !== 'string' || !/^\d{17,20}$/.test(value.trim())) {
+        throw new Error('guildId must be a Discord guild id.');
+    }
+    return value.trim();
+}
+
+function managedWriteBlocked(res: ServerResponse): boolean {
+    if (!ConfigLoader.isManaged()) return false;
+    sendJson(res, 403, { error: 'Use the Archeron panel to change Malcom settings.' });
+    return true;
+}
+
+async function applyLeaverAction(
+    client: CustomClient,
+    guildId: string | undefined,
+    run: (guildId: string) => Promise<unknown>,
+): Promise<{ status: number; body: unknown }> {
+    const targets = guildId
+        ? ConfigLoader.getEnabledBlackDaggerGuilds().filter((guild) => guild.id === guildId)
+        : ConfigLoader.getEnabledBlackDaggerGuilds();
+    if (targets.length === 0) {
+        return { status: 409, body: { error: 'No enabled black-dagger guild is available.' } };
+    }
+    const results: unknown[] = [];
+    for (const guild of targets) {
+        results.push(await run(guild.id));
+    }
+    if (results.length === 1) {
+        return { status: 200, body: results[0] };
+    }
+    return { status: 200, body: { results } };
 }
 
 /**
@@ -172,7 +215,9 @@ function readRoleMappingsData(): unknown {
  * Sessions are issued on login and accepted as `Authorization: Bearer <session>`.
  */
 export function startAdminServer(client: CustomClient): void {
-    if (!adminAuthConfigured()) {
+    const runtime = ConfigLoader.getRuntime();
+    const managed = runtime.managed;
+    if (!managed && !adminAuthConfigured()) {
         console.log('[Admin] Web UI disabled: configure Discord OAuth, ADMIN_WEB_USER/PASSWORD, or ADMIN_WEB_TOKEN in .env.');
         return;
     }
@@ -273,10 +318,14 @@ export function startAdminServer(client: CustomClient): void {
         return requiredRoleIds.some((roleId) => member.roles.cache.has(roleId));
     }
 
-    const host = process.env.ADMIN_WEB_HOST ?? '127.0.0.1';
-    const port = Number(process.env.ADMIN_WEB_PORT ?? '3099');
+    const host = managed ? runtime.controlHost : (process.env.ADMIN_WEB_HOST ?? '127.0.0.1');
+    const port = managed ? runtime.controlPort : Number(process.env.ADMIN_WEB_PORT ?? '3099');
+    if (managed && (host === '0.0.0.0' || host === '::')) {
+        throw new Error('Managed mode cannot bind 0.0.0.0. Use 127.0.0.1.');
+    }
     const html = loadAdminHtml();
     const pkgVersion = readPackageVersion();
+    const serveAdminUi = !managed || runtime.adminEnabled;
 
     const server = createServer(async (req, res) => {
         try {
@@ -296,11 +345,75 @@ export function startAdminServer(client: CustomClient): void {
             }
 
             if (req.method === 'GET' && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
+                if (!serveAdminUi) {
+                    sendJson(res, 404, { error: 'Admin UI is disabled. Use the Archeron panel.' });
+                    return;
+                }
                 res.writeHead(200, {
                     ...corsHeaders(),
                     'Content-Type': 'text/html; charset=utf-8',
                 });
                 res.end(html);
+                return;
+            }
+
+            if (managed && reqUrl.pathname.startsWith('/control/')) {
+                if (!isControlAuthorized(req)) {
+                    sendJson(res, 401, { error: 'Unauthorized' });
+                    return;
+                }
+                if (req.method === 'GET' && reqUrl.pathname === '/control/health') {
+                    sendJson(res, 200, {
+                        ok: true,
+                        ready: client.isReady(),
+                        discordReady: client.isReady(),
+                    });
+                    return;
+                }
+                if (req.method === 'GET' && reqUrl.pathname === '/control/status') {
+                    sendJson(res, 200, buildControlStatus(client, client.isReady()));
+                    return;
+                }
+                if (req.method === 'POST' && reqUrl.pathname === '/control/reload') {
+                    const reloaded = ConfigLoader.reloadFromDisk();
+                    if (reloaded.credentialsChanged) {
+                        sendJson(res, 200, { ok: true, restartRequired: true });
+                        setTimeout(() => process.exit(1), 50);
+                        return;
+                    }
+                    client.reloadRuntimeConfig();
+                    writeStatusFile(client, client.isReady());
+                    sendJson(res, 200, { ok: true, restartRequired: false });
+                    return;
+                }
+                if (req.method === 'POST' && reqUrl.pathname === '/control/guilds/leave') {
+                    const raw = await readBody(req);
+                    let parsed: unknown;
+                    try {
+                        parsed = JSON.parse(raw) as unknown;
+                    } catch {
+                        sendJson(res, 400, { error: 'Invalid JSON' });
+                        return;
+                    }
+                    const guildId = typeof (parsed as { guildId?: unknown }).guildId === 'string'
+                        ? (parsed as { guildId: string }).guildId.trim()
+                        : '';
+                    if (!/^\d{17,20}$/.test(guildId)) {
+                        sendJson(res, 400, { error: 'guildId must be a Discord guild id.' });
+                        return;
+                    }
+                    try {
+                        const guild = await client.guilds.fetch(guildId);
+                        await guild.leave();
+                        writeStatusFile(client, client.isReady());
+                        sendJson(res, 200, { ok: true, guildId });
+                    } catch (e) {
+                        const msg = e instanceof Error ? e.message : String(e);
+                        sendJson(res, 404, { error: msg });
+                    }
+                    return;
+                }
+                sendJson(res, 404, { error: 'Not found' });
                 return;
             }
 
@@ -410,6 +523,12 @@ export function startAdminServer(client: CustomClient): void {
             // credential cannot discharge leavers, change settings, or download logs.
             // The admin UI itself stays on localhost until the cloud move.
             if (req.method === 'POST' && reqUrl.pathname === '/api/training/notify') {
+                if (managed) {
+                    if (!isControlAuthorized(req)) {
+                        sendJson(res, 401, { error: 'Unauthorized' });
+                        return;
+                    }
+                } else {
                 if (!getTrainingNotifyToken()) {
                     sendJson(res, 503, { error: 'Training notify is not configured.' });
                     return;
@@ -417,6 +536,7 @@ export function startAdminServer(client: CustomClient): void {
                 if (!isTrainingNotifyAuthorized(req)) {
                     sendJson(res, 401, { error: 'Unauthorized' });
                     return;
+                }
                 }
                 if (!client.isReady()) {
                     sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
@@ -435,18 +555,40 @@ export function startAdminServer(client: CustomClient): void {
                     sendJson(res, 400, { error: noticeId.error });
                     return;
                 }
+                let guildId: string | undefined;
                 try {
-                    const channel = await resolveS3Channel(client);
-                    if (!channel) {
-                        sendJson(res, 503, { error: 'S3-training channel is not available.' });
+                    guildId = parseOptionalGuildId((parsed as { guildId?: unknown }).guildId);
+                } catch (e) {
+                    sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+                    return;
+                }
+                const targets = guildId
+                    ? ConfigLoader.getEnabledBlackDaggerGuilds().filter((guild) => guild.id === guildId)
+                    : ConfigLoader.getEnabledBlackDaggerGuilds();
+                if (targets.length === 0) {
+                    sendJson(res, 409, { error: 'No enabled black-dagger guild is available.' });
+                    return;
+                }
+                try {
+                    const results: Array<{ ok: true; duplicate: boolean; guildId: string }> = [];
+                    for (const guild of targets) {
+                        const channel = await resolveS3Channel(client, guild.id);
+                        if (!channel) {
+                            sendJson(res, 503, { error: 'S3-training channel is not available.' });
+                            return;
+                        }
+                        const delivery = await deliverTrainingNotice(channel, noticeId.id);
+                        if (delivery === 'missing') {
+                            sendJson(res, 404, { error: 'Training request was not found.' });
+                            return;
+                        }
+                        results.push({ ok: true, duplicate: delivery === 'duplicate', guildId: guild.id });
+                    }
+                    if (results.length === 1) {
+                        sendJson(res, 200, { ok: true, duplicate: results[0]!.duplicate });
                         return;
                     }
-                    const delivery = await deliverTrainingNotice(channel, noticeId.id);
-                    if (delivery === 'missing') {
-                        sendJson(res, 404, { error: 'Training request was not found.' });
-                        return;
-                    }
-                    sendJson(res, 200, { ok: true, duplicate: delivery === 'duplicate' });
+                    sendJson(res, 200, { results });
                 } catch (e) {
                     Logger.logError('TrainingRequest', e);
                     sendJson(res, 502, { error: 'Could not post the training notice.' });
@@ -456,6 +598,12 @@ export function startAdminServer(client: CustomClient): void {
 
             // Same narrow token as the channel ping. This only DMs the message text.
             if (req.method === 'POST' && reqUrl.pathname === '/api/training/dm') {
+                if (managed) {
+                    if (!isControlAuthorized(req)) {
+                        sendJson(res, 401, { error: 'Unauthorized' });
+                        return;
+                    }
+                } else {
                 if (!getTrainingNotifyToken()) {
                     sendJson(res, 503, { error: 'Training notify is not configured.' });
                     return;
@@ -463,6 +611,7 @@ export function startAdminServer(client: CustomClient): void {
                 if (!isTrainingNotifyAuthorized(req)) {
                     sendJson(res, 401, { error: 'Unauthorized' });
                     return;
+                }
                 }
                 if (!client.isReady()) {
                     sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
@@ -495,7 +644,90 @@ export function startAdminServer(client: CustomClient): void {
                 return;
             }
 
-            if (!isAuthorized(req)) {
+            if (req.method === 'POST' && (reqUrl.pathname === '/api/leaver/discharge' || reqUrl.pathname === '/api/leaver/restore')) {
+                const actionAuthorized = managed ? isControlAuthorized(req) : isAuthorized(req);
+                if (!actionAuthorized) {
+                    sendJson(res, 401, { error: 'Unauthorized' });
+                    return;
+                }
+                if (!client.isReady()) {
+                    sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
+                    return;
+                }
+                const raw = await readBody(req);
+                let parsed: unknown;
+                try {
+                    parsed = JSON.parse(raw) as unknown;
+                } catch {
+                    sendJson(res, 400, { error: 'Invalid JSON' });
+                    return;
+                }
+                const body = parsed as { discordId?: unknown; playerName?: unknown; departureType?: unknown; guildId?: unknown };
+                const discordId = typeof body.discordId === 'string' ? body.discordId.trim() : '';
+                if (!/^\d{17,20}$/.test(discordId)) {
+                    sendJson(res, 400, { error: 'discordId must be a Discord user id.' });
+                    return;
+                }
+                const playerName = typeof body.playerName === 'string' ? body.playerName : undefined;
+                let guildId: string | undefined;
+                try {
+                    guildId = parseOptionalGuildId(body.guildId);
+                } catch (e) {
+                    sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+                    return;
+                }
+                const departureType = reqUrl.pathname.endsWith('/discharge') ? parseDepartureType(body.departureType) : null;
+                if (reqUrl.pathname.endsWith('/discharge') && body.departureType !== undefined && departureType === null) {
+                    sendJson(res, 400, { error: 'departureType must be graceful, recruit_release, or removal.' });
+                    return;
+                }
+                try {
+                    const applied = await applyLeaverAction(client, guildId, async (targetGuildId) => {
+                        const guildConfig = ConfigLoader.configForGuild(targetGuildId);
+                        if (!guildConfig) {
+                            throw new Error('Guild is not enabled.');
+                        }
+                        const guild = await client.guilds.fetch(targetGuildId);
+                        const service = new LeaverDischargeService(
+                            guild,
+                            guildConfig.roleMappings,
+                            guildConfig.nicknameSync,
+                        );
+                        if (reqUrl.pathname.endsWith('/restore')) {
+                            return service.restore({
+                                discordId,
+                                ...(playerName === undefined ? {} : { playerName }),
+                            });
+                        }
+                        return service.discharge({
+                            discordId,
+                            ...(playerName === undefined ? {} : { playerName }),
+                            ...(departureType === null ? {} : { departureType }),
+                        });
+                    });
+                    sendJson(res, applied.status, applied.body);
+                } catch (e) {
+                    const code = e && typeof e === 'object' && 'code' in e ? (e as { code?: unknown }).code : undefined;
+                    const msg = e instanceof Error ? e.message : String(e);
+                    if (code === 10007 || /unknown member/i.test(msg)) {
+                        sendJson(res, 404, { error: 'Member is not in the Discord server.' });
+                        return;
+                    }
+                    Logger.logError(reqUrl.pathname.endsWith('/restore') ? 'LeaverRestore' : 'LeaverDischarge', e);
+                    sendJson(res, 500, { error: msg });
+                }
+                return;
+            }
+
+            if (!managed && !isAuthorized(req)) {
+                sendJson(res, 401, { error: 'Unauthorized' });
+                return;
+            }
+            if (managed && !serveAdminUi) {
+                sendJson(res, 404, { error: 'Not found' });
+                return;
+            }
+            if (managed && !isAuthorized(req) && !isControlAuthorized(req)) {
                 sendJson(res, 401, { error: 'Unauthorized' });
                 return;
             }
@@ -540,6 +772,7 @@ export function startAdminServer(client: CustomClient): void {
             }
 
             if (req.method === 'PUT' && reqUrl.pathname === '/api/settings') {
+                if (managedWriteBlocked(res)) return;
                 const raw = await readBody(req);
                 let parsed: unknown;
                 try {
@@ -560,6 +793,7 @@ export function startAdminServer(client: CustomClient): void {
             }
 
             if (req.method === 'POST' && reqUrl.pathname === '/api/config/reload') {
+                if (managedWriteBlocked(res)) return;
                 ConfigLoader.reloadFromDisk();
                 client.reloadRuntimeConfig();
                 sendJson(res, 200, { ok: true });
@@ -657,103 +891,8 @@ export function startAdminServer(client: CustomClient): void {
                 return;
             }
 
-            if (req.method === 'POST' && reqUrl.pathname === '/api/leaver/discharge') {
-                if (!client.isReady()) {
-                    sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
-                    return;
-                }
-                const raw = await readBody(req);
-                let parsed: unknown;
-                try {
-                    parsed = JSON.parse(raw) as unknown;
-                } catch {
-                    sendJson(res, 400, { error: 'Invalid JSON' });
-                    return;
-                }
-                const body = parsed as { discordId?: unknown; playerName?: unknown; departureType?: unknown };
-                const discordId = typeof body.discordId === 'string' ? body.discordId.trim() : '';
-                if (!/^\d{17,20}$/.test(discordId)) {
-                    sendJson(res, 400, { error: 'discordId must be a Discord user id.' });
-                    return;
-                }
-                const playerName = typeof body.playerName === 'string' ? body.playerName : undefined;
-                const departureType = parseDepartureType(body.departureType);
-                if (body.departureType !== undefined && departureType === null) {
-                    sendJson(res, 400, { error: 'departureType must be graceful, recruit_release, or removal.' });
-                    return;
-                }
-                try {
-                    const guild = await client.guilds.fetch(client.config.guildId);
-                    const service = new LeaverDischargeService(
-                        guild,
-                        client.config.roleMappings,
-                        client.config.nicknameSync,
-                    );
-                    const result = await service.discharge({
-                        discordId,
-                        ...(playerName === undefined ? {} : { playerName }),
-                        ...(departureType === null ? {} : { departureType }),
-                    });
-                    sendJson(res, 200, result);
-                } catch (e) {
-                    const code = e && typeof e === 'object' && 'code' in e ? (e as { code?: unknown }).code : undefined;
-                    const msg = e instanceof Error ? e.message : String(e);
-                    if (code === 10007 || /unknown member/i.test(msg)) {
-                        sendJson(res, 404, { error: 'Member is not in the Discord server.' });
-                        return;
-                    }
-                    Logger.logError('LeaverDischarge', e);
-                    sendJson(res, 500, { error: msg });
-                }
-                return;
-            }
-
-            if (req.method === 'POST' && reqUrl.pathname === '/api/leaver/restore') {
-                if (!client.isReady()) {
-                    sendJson(res, 503, { error: 'Bot is not connected to Discord yet.' });
-                    return;
-                }
-                const raw = await readBody(req);
-                let parsed: unknown;
-                try {
-                    parsed = JSON.parse(raw) as unknown;
-                } catch {
-                    sendJson(res, 400, { error: 'Invalid JSON' });
-                    return;
-                }
-                const body = parsed as { discordId?: unknown; playerName?: unknown };
-                const discordId = typeof body.discordId === 'string' ? body.discordId.trim() : '';
-                if (!/^\d{17,20}$/.test(discordId)) {
-                    sendJson(res, 400, { error: 'discordId must be a Discord user id.' });
-                    return;
-                }
-                const playerName = typeof body.playerName === 'string' ? body.playerName : undefined;
-                try {
-                    const guild = await client.guilds.fetch(client.config.guildId);
-                    const service = new LeaverDischargeService(
-                        guild,
-                        client.config.roleMappings,
-                        client.config.nicknameSync,
-                    );
-                    const result = await service.restore({
-                        discordId,
-                        ...(playerName === undefined ? {} : { playerName }),
-                    });
-                    sendJson(res, 200, result);
-                } catch (e) {
-                    const code = e && typeof e === 'object' && 'code' in e ? (e as { code?: unknown }).code : undefined;
-                    const msg = e instanceof Error ? e.message : String(e);
-                    if (code === 10007 || /unknown member/i.test(msg)) {
-                        sendJson(res, 404, { error: 'Member is not in the Discord server.' });
-                        return;
-                    }
-                    Logger.logError('LeaverRestore', e);
-                    sendJson(res, 500, { error: msg });
-                }
-                return;
-            }
-
             if (req.method === 'PUT' && reqUrl.pathname === '/api/data/role-mappings') {
+                if (managedWriteBlocked(res)) return;
                 const raw = await readBody(req);
                 let parsed: unknown;
                 try {
@@ -781,17 +920,22 @@ export function startAdminServer(client: CustomClient): void {
     });
 
     server.listen(port, host, () => {
-        console.log(`[Admin] Web UI: http://${host}:${port}/`);
-        if (discordOAuth) {
+        console.log(`[Admin] HTTP listening on http://${host}:${port}/`);
+        if (managed) {
+            console.log('[Admin] Managed mode control API is enabled on localhost.');
+        }
+        if (!managed && discordOAuth) {
             console.log('[Admin] Discord OAuth sign-in is enabled.');
         }
-        if (loginCreds) {
+        if (!managed && loginCreds) {
             console.log('[Admin] Sign in with ADMIN_WEB_USER / ADMIN_WEB_PASSWORD (not your Discord bot token).');
         }
-        if (legacyToken) {
+        if (!managed && legacyToken) {
             console.log('[Admin] Legacy ADMIN_WEB_TOKEN bearer is also accepted.');
         }
-        if (getTrainingNotifyToken()) {
+        if (managed) {
+            console.log('[Admin] POST /api/training/notify, /api/training/dm, and leaver routes accept the control token.');
+        } else if (getTrainingNotifyToken()) {
             console.log('[Admin] POST /api/training/notify and /api/training/dm accept TRAINING_NOTIFY_TOKEN only.');
         } else {
             console.log('[Admin] TRAINING_NOTIFY_TOKEN is unset. Website training pings are disabled.');

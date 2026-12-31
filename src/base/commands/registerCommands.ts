@@ -1,47 +1,17 @@
 import { ChannelType, REST, Routes, SlashCommandBuilder } from "discord.js";
 import { Logger } from "../classes/Logger.js";
 import type { IConfig } from "../interfaces/iConfig.js";
+import type { GuildProfile } from "../interfaces/iRuntime.js";
 
 // NEW SLASH CMDS HERE - gets it registered, the cmd then goes to CustomClient.ts
 
 type JsonCommand = { toJSON: () => unknown };
 
-function buildCommands(config: IConfig): JsonCommand[] {
+function buildCommands(config: IConfig, profile: GuildProfile): JsonCommand[] {
     const commands: JsonCommand[] = [
         new SlashCommandBuilder()
             .setName("getroleid")
             .setDescription("Generates a CSV of all server roles with their IDs"),
-        new SlashCommandBuilder()
-            .setName("forcesync")
-            .setDescription("Force full member sync: roles + nicknames from the database"),
-        new SlashCommandBuilder()
-            .setName("forcerolesync")
-            .setDescription("Force role sync only (no nickname changes)"),
-        new SlashCommandBuilder()
-            .setName("forcenamesync")
-            .setDescription("Force nickname sync only (no role changes)"),
-        new SlashCommandBuilder()
-            .setName("namecheck")
-            .setDescription("Check nicknames vs database template (dry run — no changes)"),
-        new SlashCommandBuilder()
-            .setName("uploadpbo")
-            .setDescription("Get instructions to upload a PBO file"),
-        new SlashCommandBuilder()
-            .setName("sendpbo")
-            .setDescription("Upload a mission .pbo to an Arma 3 server")
-            .addAttachmentOption(option =>
-                option
-                    .setName("file")
-                    .setDescription("The .pbo file to upload")
-                    .setRequired(true)
-            )
-            .addStringOption(option =>
-                option
-                    .setName("server")
-                    .setDescription("Server to upload to (start typing to search)")
-                    .setRequired(true)
-                    .setAutocomplete(true)
-            ),
         new SlashCommandBuilder()
             .setName("honeypot")
             .setDescription("Configure anti-spam honeypot trap channels")
@@ -132,6 +102,44 @@ function buildCommands(config: IConfig): JsonCommand[] {
             ),
     ];
 
+    if (profile !== "black-dagger") {
+        return commands;
+    }
+
+    commands.push(
+        new SlashCommandBuilder()
+            .setName("forcesync")
+            .setDescription("Force full member sync: roles + nicknames from the database"),
+        new SlashCommandBuilder()
+            .setName("forcerolesync")
+            .setDescription("Force role sync only (no nickname changes)"),
+        new SlashCommandBuilder()
+            .setName("forcenamesync")
+            .setDescription("Force nickname sync only (no role changes)"),
+        new SlashCommandBuilder()
+            .setName("namecheck")
+            .setDescription("Check nicknames vs database template (dry run — no changes)"),
+        new SlashCommandBuilder()
+            .setName("uploadpbo")
+            .setDescription("Get instructions to upload a PBO file"),
+        new SlashCommandBuilder()
+            .setName("sendpbo")
+            .setDescription("Upload a mission .pbo to an Arma 3 server")
+            .addAttachmentOption(option =>
+                option
+                    .setName("file")
+                    .setDescription("The .pbo file to upload")
+                    .setRequired(true)
+            )
+            .addStringOption(option =>
+                option
+                    .setName("server")
+                    .setDescription("Server to upload to (start typing to search)")
+                    .setRequired(true)
+                    .setAutocomplete(true)
+            ),
+    );
+
     if (!config.features.operationCommandsEnabled) {
         return commands;
     }
@@ -190,12 +198,18 @@ function buildCommands(config: IConfig): JsonCommand[] {
     return commands;
 }
 
-export async function registerCommands(token: string, clientId: string, guildId: string, config: IConfig): Promise<void> {
+export async function registerCommands(
+    token: string,
+    clientId: string,
+    guildId: string,
+    config: IConfig,
+    profile: GuildProfile = "black-dagger",
+): Promise<void> {
     const rest = new REST({ version: "10" }).setToken(token);
-    const commands = buildCommands(config);
+    const commands = buildCommands(config, profile);
 
     try {
-        console.log("[Commands] Registering slash commands...");
+        console.log(`[Commands] Registering slash commands for guild ${guildId} (${profile})...`);
         const body = commands.map((cmd) => cmd.toJSON());
         await rest.put(Routes.applicationGuildCommands(clientId, guildId), { body });
         const names = body
@@ -205,6 +219,7 @@ export async function registerCommands(token: string, clientId: string, guildId:
         Logger.logEvent("Commands", `Guild slash commands registered (${body.length})`, {
             guildId,
             applicationId: clientId,
+            profile,
             names,
         });
     } catch (err) {
@@ -214,5 +229,15 @@ export async function registerCommands(token: string, clientId: string, guildId:
             guildId,
             applicationId: clientId,
         });
+    }
+}
+
+export async function registerCommandsForEnabledGuilds(
+    token: string,
+    clientId: string,
+    guilds: Array<{ id: string; profile: GuildProfile; config: IConfig }>,
+): Promise<void> {
+    for (const guild of guilds) {
+        await registerCommands(token, clientId, guild.id, guild.config, guild.profile);
     }
 }

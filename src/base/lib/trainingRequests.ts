@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname, resolve } from "path";
+import { dirname } from "path";
+import { dataPath } from "./paths.js";
 import { Prisma } from "@prisma/client";
 import { DiscordAPIError, EmbedBuilder, TextChannel, type Client } from "discord.js";
 import { ConfigLoader } from "../classes/ConfigLoader.js";
@@ -167,12 +168,13 @@ export async function insertTrainingRequest(input: {
 }
 
 type ChannelClient = Pick<Client, "channels"> & {
-    getS3Channel(): Promise<TextChannel | null>;
+    getS3Channel(guildId?: string): Promise<TextChannel | null>;
 };
 
-export async function resolveS3Channel(client: ChannelClient): Promise<TextChannel | null> {
-    const configured = await client.getS3Channel();
+export async function resolveS3Channel(client: ChannelClient, guildId?: string): Promise<TextChannel | null> {
+    const configured = await client.getS3Channel(guildId);
     if (configured) return configured;
+    if (ConfigLoader.isManaged()) return null;
     const fetched = await client.channels.fetch(S3_TRAINING_CHANNEL_ID).catch(() => null);
     return fetched instanceof TextChannel ? fetched : null;
 }
@@ -272,14 +274,16 @@ export function parseTrainingNoticeId(body: unknown): { ok: true; id: string } |
     return { ok: true, id };
 }
 
-export function ticketCenterChannelId(): string {
+export function ticketCenterChannelId(guildId?: string | null): string {
     try {
-        const configured = ConfigLoader.getConfig().channels.ticketCenter.trim();
+        const config = guildId ? ConfigLoader.configForGuild(guildId) : ConfigLoader.getConfig();
+        const configured = config?.channels.ticketCenter.trim() ?? "";
         if (configured) return configured;
+        if (ConfigLoader.isManaged()) return "";
     } catch {
         // Config is not loaded yet; the built-in Ticket Center id still posts the panel.
     }
-    return TICKET_CENTER_CHANNEL_ID;
+    return ConfigLoader.isManaged() ? "" : TICKET_CENTER_CHANNEL_ID;
 }
 
 const SUBMIT_COOLDOWN_MS = 60 * 60 * 1000;
@@ -294,7 +298,7 @@ const notifyInFlight = new Set<string>();
 let notifiedLoaded = false;
 
 function notifiedPath(): string {
-    return resolve(process.cwd(), "data", "training-request-notified.json");
+    return dataPath("training-request-notified.json");
 }
 
 function loadNotifiedIds(): Set<string> {

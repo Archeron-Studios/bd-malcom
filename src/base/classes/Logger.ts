@@ -1,13 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { logsPath } from '../lib/paths.js';
 
 export class Logger {
     private static logFilePath: string | undefined;
-    private static logDir: string = './logs';
 
-    /** Resolved absolute path to the logs directory (under process.cwd()). */
+    /** Resolved absolute path to the logs directory (under MALCOM_DATA_DIR or cwd). */
     public static getLogsDirectory(): string {
-        return path.resolve(process.cwd(), this.logDir);
+        return logsPath();
     }
 
     /** List `*.txt` log files in the logs directory, newest first. */
@@ -104,13 +104,14 @@ export class Logger {
      */
     public static initialize(): void {
         // Create logs directory if it doesn't exist
-        if (!fs.existsSync(this.logDir)) {
-            fs.mkdirSync(this.logDir, { recursive: true });
+        const logDir = this.getLogsDirectory();
+        if (!fs.existsSync(logDir)) {
+            fs.mkdirSync(logDir, { recursive: true });
         }
 
         // Create timestamped log file
         const timestamp = new Date().toISOString().replace(/:/g, '-').replace(/\..+/, '');
-        this.logFilePath = path.join(this.logDir, `bot-${timestamp}.txt`);
+        this.logFilePath = path.join(logDir, `bot-${timestamp}.txt`);
 
         // Write initial log entry
         this.writeToFile('='.repeat(80));

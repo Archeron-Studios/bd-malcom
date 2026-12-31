@@ -1,0 +1,45 @@
+name: Release Malcom
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      DATABASE_URL: postgresql://malcom:malcom@127.0.0.1:5432/malcom
+      DIRECT_URL: postgresql://malcom:malcom@127.0.0.1:5432/malcom
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install, generate, and build
+        run: |
+          npm ci
+          npm run prisma:generate
+          npm run build
+
+      - name: Pack Windows release
+        run: node scripts/pack-release.mjs
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/malcom-win-x64.zip
+            release/malcom-win-x64.zip.sha256
+            release/malcom-release.json
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname, resolve } from "path";
+import { dirname } from "path";
 import { Logger } from "../classes/Logger.js";
+import { dataPath } from "./paths.js";
 
 /** Discord allows 20 reactions on a message. */
 export const REACTION_ROLE_LIMIT = 20;
@@ -24,7 +25,7 @@ export interface ReactionRolePanel {
 }
 
 function storePath(): string {
-    return resolve(process.cwd(), "data", "reactionRoles.json");
+    return dataPath("reactionRoles.json");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

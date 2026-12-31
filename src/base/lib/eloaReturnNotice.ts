@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname, resolve } from "path";
+import { dirname } from "path";
+import { dataPath } from "./paths.js";
 import type { Client } from "discord.js";
 import prisma from "../classes/Database.js";
 import { deliverTrainingDm } from "./trainingRequests.js";
@@ -22,7 +23,7 @@ function easternDay(date: Date): string {
 }
 
 function notifiedPath(): string {
-    return resolve(process.cwd(), "data", "eloa-return-notified.json");
+    return dataPath("eloa-return-notified.json");
 }
 
 function loadNotified(): Set<string> {

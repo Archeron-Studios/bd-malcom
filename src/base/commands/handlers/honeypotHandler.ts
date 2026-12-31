@@ -210,7 +210,39 @@ function memberHasAdminRoleFromMember(member: GuildMember, config: IConfig): boo
     return config.permissions.mainOpAdminRoleIds.some((roleId) => member.roles.cache.has(roleId));
 }
 
-function readCurrentBotSettings(): IBotSettings {
+function readCurrentBotSettings(config: IConfig): IBotSettings {
+    if (ConfigLoader.isManaged()) {
+        return {
+            roleAutoSyncIntervalMinutes: config.roleAutoSyncIntervalMinutes,
+            helloChannelId: config.helloChannelId,
+            channels: { ...config.channels },
+            permissions: {
+                mainOpAdminRoleIds: [...config.permissions.mainOpAdminRoleIds],
+                zeusRequiredRoleIds: [...config.permissions.zeusRequiredRoleIds],
+                pboUploadRoleIds: [...config.permissions.pboUploadRoleIds],
+                bdcMemberRoleId: config.permissions.bdcMemberRoleId,
+            },
+            features: { ...config.features },
+            honeypot: {
+                ...config.honeypot,
+                channelIds: [...config.honeypot.channelIds],
+                exemptRoleIds: [...config.honeypot.exemptRoleIds],
+            },
+            nicknameSync: {
+                nicknameTemplate: config.nicknameSync.nicknameTemplate,
+                nicknameRankAbbrevOverrides: { ...config.nicknameSync.nicknameRankAbbrevOverrides },
+            },
+            operations: {
+                defaultOpImageUrl: config.operations.defaultOpImageUrl,
+                signupAnnouncementPingRoleIds: {
+                    main: [...config.operations.signupAnnouncementPingRoleIds.main],
+                    fun: [...config.operations.signupAnnouncementPingRoleIds.fun],
+                    gamenight: [...config.operations.signupAnnouncementPingRoleIds.gamenight],
+                },
+                scheduledMainOpPostLeadHours: config.operations.scheduledMainOpPostLeadHours,
+            },
+        };
+    }
     return ConfigLoader.readBotSettingsForAdmin();
 }
 
@@ -218,6 +250,9 @@ function persistBotSettings(
     settings: IBotSettings,
     onSaved?: () => void,
 ): IBotSettings {
+    if (ConfigLoader.isManaged()) {
+        throw new Error("Use the Archeron panel to change honeypot settings.");
+    }
     ConfigLoader.saveBotSettings(settings);
     onSaved?.();
     return settings;
@@ -290,7 +325,7 @@ export async function handleHoneypotCommand(
     const subcommand = interaction.options.getSubcommand();
 
     if (subcommand === "status") {
-        const settings = readCurrentBotSettings();
+        const settings = readCurrentBotSettings(config);
         const channelList =
             settings.honeypot.channelIds.length > 0
                 ? settings.honeypot.channelIds.map((id) => `<#${id}>`).join(", ")
@@ -324,7 +359,14 @@ export async function handleHoneypotCommand(
     }
 
     if (subcommand === "enable" || subcommand === "disable") {
-        const settings = readCurrentBotSettings();
+        if (ConfigLoader.isManaged()) {
+            await interaction.reply({
+                content: "Use the Archeron panel to change honeypot settings.",
+                flags: MessageFlags.Ephemeral,
+            });
+            return;
+        }
+        const settings = readCurrentBotSettings(config);
         settings.features.honeypotEnabled = subcommand === "enable";
         persistBotSettings(settings, onConfigSaved);
         await interaction.reply({
@@ -335,8 +377,15 @@ export async function handleHoneypotCommand(
     }
 
     if (subcommand === "action") {
+        if (ConfigLoader.isManaged()) {
+            await interaction.reply({
+                content: "Use the Archeron panel to change honeypot settings.",
+                flags: MessageFlags.Ephemeral,
+            });
+            return;
+        }
         const action = interaction.options.getString("type", true) as "kick" | "ban";
-        const settings = readCurrentBotSettings();
+        const settings = readCurrentBotSettings(config);
         settings.honeypot.action = action;
         persistBotSettings(settings, onConfigSaved);
         await interaction.reply({
@@ -347,10 +396,17 @@ export async function handleHoneypotCommand(
     }
 
     if (subcommand === "setup") {
+        if (ConfigLoader.isManaged()) {
+            await interaction.reply({
+                content: "Use the Archeron panel to change honeypot settings.",
+                flags: MessageFlags.Ephemeral,
+            });
+            return;
+        }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
         const channelName = interaction.options.getString("name")?.trim() || "honeypot";
-        const settings = readCurrentBotSettings();
+        const settings = readCurrentBotSettings(config);
 
         try {
             const channel = await createHoneypotChannel(interaction, config, channelName);
@@ -382,7 +438,14 @@ export async function handleHoneypotCommand(
             return;
         }
 
-        const settings = readCurrentBotSettings();
+        if (ConfigLoader.isManaged()) {
+            await interaction.reply({
+                content: "Use the Archeron panel to change honeypot settings.",
+                flags: MessageFlags.Ephemeral,
+            });
+            return;
+        }
+        const settings = readCurrentBotSettings(config);
         if (!settings.honeypot.channelIds.includes(channel.id)) {
             settings.honeypot.channelIds.push(channel.id);
         }

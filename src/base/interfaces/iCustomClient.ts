@@ -6,4 +6,6 @@ export default interface ICustomClient {
     Init(): void
 
     reloadRuntimeConfig(): void
+
+    getS3Channel(guildId?: string): Promise<import("discord.js").TextChannel | null>
 }

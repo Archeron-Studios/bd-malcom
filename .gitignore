@@ -32,3 +32,8 @@ data/training-request-panel.json
 data/training-request-notified.json
 # Posted reaction-role panels. Local to this bot.
 data/reactionRoles.json
+# Managed-mode runtime files written by the Archeron agent or the bot.
+data/runtime.json
+data/guilds.json
+data/status.json
+release/

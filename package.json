@@ -14,7 +14,8 @@
     "prisma:generate": "node scripts/prisma-with-direct-url.mjs generate",
     "service:install": "node service-install.cjs",
     "service:uninstall": "node service-uninstall.cjs",
-    "rebuild": "node service-rebuild.cjs"
+    "rebuild": "node service-rebuild.cjs",
+    "pack:release": "node scripts/pack-release.mjs"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.4.2",
